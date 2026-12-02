@@ -170,7 +170,7 @@ def test_https_and_ssh_are_the_same_repo_only_on_known_hosts():
     assert n("https://git.example.com/o/r") != n("git@git.example.com:o/r")
     assert n("https://git.example.com/o/r.git") == n("https://GIT.example.com/o/r/")
     # ssh forms agree with each other
-    assert n("git@git.example.com:o/r.git") == n("ssh://other@git.example.com/o/r") == n("ssh://git.example.com:22/o/r")
+    assert n("ssh://git@git.example.com/o/r") == n("ssh://git@GIT.example.com:22/o/r.git/")
     assert n("ssh://git.example.com:2222/o/r") != n("git@git.example.com:o/r")
 
 
@@ -189,3 +189,16 @@ def test_land_refuses_https_vs_ssh_on_a_self_hosted_server_before_any_transport(
                   env_extra={"PATH": f"{fake}:/usr/bin:/bin"})
     assert r.returncode != 0 and "configured" in r.stderr
     assert not any(w in log.read_text() for w in ("ls-remote", " fetch", " push"))
+
+
+def test_off_the_known_hosts_urls_must_be_equal_as_strings():
+    from divan.land import normalize_url as n
+    assert n("alice@h:r") != n("bob@h:r")                                   # different login users
+    assert n("git@h:r") != n("ssh://git@h/r")                               # relative vs absolute path
+    assert n("ssh://git@h:22/r.git") == n("ssh://git@h/r")                  # default port and .git dropped
+    assert n("git@h:r.git") == n("git@h:r/") == n("git@H:r")                 # .git, slash, host case
+    assert n("ssh://git@h/r") != n("ssh://git@h:2222/r")
+    assert n("https://h/r") != n("ssh://h/r")
+    assert n("git@h:Repo") != n("git@h:repo")                               # path case counts
+    # on a known host the user still does not count
+    assert n("alice@github.com:o/r") == n("bob@github.com:o/r")

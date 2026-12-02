@@ -145,30 +145,38 @@ SAME_REPO_HOSTS = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
 
 
 def normalize_url(u: str) -> str:
-    """Identity of a git address: transport, host, port and path. The user name, a trailing .git
-    and trailing slashes do not count; host case does not count; a port that is the transport's
-    default is dropped. scp-style (user@host:path) is ssh. ssh and https count as the same only on
-    SAME_REPO_HOSTS (default ports); elsewhere the transport is part of the identity."""
+    """Identity of a git address, used to compare the configured remote with the actual one.
+
+    Known hosts (SAME_REPO_HOSTS): transport, host, port and path; the login user does not count
+    and ssh, scp-style and https on default ports are one repository.
+    Any other host: the address must be equal as a string after only three changes: the host is
+    lower-cased, a trailing .git and trailing slashes are dropped, and an explicit default port is
+    dropped. So scp-style (a path relative to the login's home) and ssh:// (an absolute path) differ,
+    and so do different users, transports and paths."""
     u = u.strip()
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/]*@)?([^/:]+)(?::(\d+))?/(.*)$", u)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:([^@/]*)@)?([^/:]+)(?::(\d+))?/(.*)$", u)
     if m:
-        scheme, host, port, path = m.groups()
-        scheme = scheme.lower()
+        scheme, user, host, port, path = m.groups()
+        scheme, style = scheme.lower(), "url"
     else:
-        m = re.match(r"^(?:[^@/]*@)?([^/:]+):(.*)$", u)  # scp-style git@host:path (always ssh, port 22)
+        m = re.match(r"^(?:([^@/]*)@)?([^/:]+):(.*)$", u)  # scp-style [user@]host:path (ssh, port 22)
         if not m:
             return u.rstrip("/")
-        scheme, port = "ssh", None
-        host, path = m.groups()
+        user, host, path = m.groups()
+        scheme, port, style = "ssh", None, "scp"
     host = host.lower()
-    path = path.strip("/")
+    path = path.strip("/") if style == "url" else path.rstrip("/")
     if path.endswith(".git"):
         path = path[:-4]
     default = not port or port == DEFAULT_PORTS.get(scheme)
-    if default and host in SAME_REPO_HOSTS and scheme in ("ssh", "https"):
-        scheme = "web"
+    if host in SAME_REPO_HOSTS and scheme in ("ssh", "https"):
+        where = host if default else f"{host}:{port}"
+        return f"{'web' if default else scheme}://{where}/{path.strip('/')}"
+    who = f"{user}@" if user is not None else ""
     where = host if default else f"{host}:{port}"
-    return f"{scheme}://{where}/{path}"
+    if style == "scp":
+        return f"scp:{who}{where}:{path}"
+    return f"{scheme}://{who}{where}/{path}"
 
 
 def matches_configured(url: str, remote: str, configured: str) -> None:
