@@ -436,3 +436,29 @@ def test_one_push_url_with_a_space_in_its_path_is_accepted(world):
     r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
     assert r.returncode == 0, r.stderr
     assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
+
+
+def test_land_uses_the_validated_url_even_if_the_remote_is_rewritten_mid_run(world, monkeypatch):
+    import divan.land as L
+    bare = repo_with_remote(world)
+    decoy = world.tmp / "decoy.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(bare), str(decoy)], check=True)
+    write(world.team / "notes" / "g.md", GOOD)
+    calls = []
+
+    def rewrite_remote(top, cand):
+        git(top, "remote", "set-url", "origin", str(decoy))   # after validation, before the push
+        if not calls:       # first attempt only: also force a retry so a second push happens
+            other = world.tmp / "other3"
+            subprocess.run(["git", "clone", "-q", str(bare), str(other)], check=True)
+            write(other / "theirs.md", "t\n")
+            commit(other, "theirs")
+            git(other, "push", "-q")
+        calls.append(cand)
+    monkeypatch.setattr(L, "_before_push", rewrite_remote)
+    for k, v in world.env.items():
+        monkeypatch.setenv(k, v)
+    land(load_context("team", None), [str(world.team / "notes" / "g.md")], "g", log=lambda s: None)
+    assert len(calls) == 2                                           # the retry ran, and used the same URL
+    assert git(bare, "log", "--format=%s", "main").split() == ["g", "theirs", "init"]
+    assert git(decoy, "log", "--format=%s", "main").split() == ["init"]   # the decoy never received it

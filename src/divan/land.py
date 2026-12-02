@@ -64,8 +64,9 @@ BRANCH_OK = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
 
 
 def default_branch(top: Path, remote: str) -> str:
-    """The branch the remote's HEAD points at, read from the remote itself."""
-    r = git(top, "ls-remote", "--symref", remote, "HEAD", check=False)
+    """The branch the remote's HEAD points at, read from the remote itself. `remote` is the
+    validated URL (see one_destination), not a remote name."""
+    r = git(top, "ls-remote", "--symref", "--", remote, "HEAD", check=False)
     for line in r.stdout.splitlines():
         if line.startswith("ref:"):
             ref = line.split()[1]
@@ -96,7 +97,7 @@ def destination_branch(top: Path, remote: str, branch: str | None = None) -> str
 
 def fetch_tip(top: Path, remote: str, branch: str) -> str:
     tmp = f"refs/divan/tmp-{os.getpid()}"
-    r = git(top, "fetch", "-q", remote, f"+refs/heads/{branch}:{tmp}", check=False)
+    r = git(top, "fetch", "-q", "--", remote, f"+refs/heads/{branch}:{tmp}", check=False)
     if r.returncode != 0:
         raise ConfigError(f"cannot fetch {remote}/{branch}: {r.stderr.strip()}")
     try:
@@ -121,9 +122,11 @@ def entry_at(top: Path, rev: str | None, path: str) -> tuple[str, str] | None:
     return mode, sha
 
 
-def one_destination(top: Path, remote: str) -> None:
+def one_destination(top: Path, remote: str) -> str:
     """A push must have exactly one receiver, and it must be the place we fetched from.
-    (URLs are not printed: they can carry credentials.)"""
+    Returns that URL: land then talks to this literal URL, never to the remote's name again, so a
+    later change to the remote's settings cannot redirect a retry. (URLs are not printed: they can
+    carry credentials.)"""
     fetch = git(top, "remote", "get-url", remote).stdout.strip()
     pushes = git(top, "remote", "get-url", "--push", "--all", remote).stdout.splitlines()
     if len(pushes) != 1:
@@ -132,6 +135,7 @@ def one_destination(top: Path, remote: str) -> None:
     if pushes[0] != fetch:
         raise ConfigError(f"remote '{remote}': its fetch and push destinations differ; "
                           "land needs one destination for fetch and push")
+    return pushes[0]
 
 
 DEFAULT_PORTS = {"ssh": "22", "https": "443", "http": "80", "git": "9418"}
@@ -162,11 +166,10 @@ def normalize_url(u: str) -> str:
     return f"{host}/{path}"
 
 
-def matches_configured(top: Path, remote: str, configured: str) -> None:
+def matches_configured(url: str, remote: str, configured: str) -> None:
     """The corpus config says where this corpus lives; the git remote is mutable
     (an upstream setting, a checkout's .git/config). Refuse a push elsewhere."""
-    actual = git(top, "remote", "get-url", "--push", remote).stdout.strip()
-    if normalize_url(actual) != normalize_url(configured):
+    if normalize_url(url) != normalize_url(configured):
         raise ConfigError(f"remote '{remote}' does not point at this corpus's configured "
                           "remote (divan.toml `remote`); refusing to push")
 
@@ -214,13 +217,13 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
         if branch == "HEAD":
             raise ConfigError(f"{c.name}: detached HEAD; check out a branch first")
         remote = push_remote(top)
-        one_destination(top, remote)           # both URL checks come before any contact with the remote
+        url = one_destination(top, remote)     # both URL checks come before any contact with the remote
         if c.remote:
-            matches_configured(top, remote, c.remote)
-        dbranch = destination_branch(top, remote, c.branch)
+            matches_configured(url, remote, c.remote)
+        dbranch = destination_branch(top, url, c.branch)   # from here on: the validated URL, not the name
         last, base = "", None
         for attempt in range(retries + 1):
-            tip = fetch_tip(top, remote, dbranch)
+            tip = fetch_tip(top, url, dbranch)
             if attempt == 0:  # the commit your copy of each note was based on
                 mb = git(top, "merge-base", head, tip, check=False) if head else None
                 base = mb.stdout.strip() if mb is not None and mb.returncode == 0 else None
@@ -241,7 +244,7 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             # this SHA, never HEAD; the lease makes the receiver check its tip is still `tip` at send time.
             # No tags or submodules ride along, whatever push.followTags or push.recurseSubmodules say.
             ps = git(top, "push", "--no-follow-tags", "--recurse-submodules=no",
-                     f"--force-with-lease=refs/heads/{dbranch}:{tip}", remote,
+                     f"--force-with-lease=refs/heads/{dbranch}:{tip}", "--", url,
                      f"{cand}:refs/heads/{dbranch}", check=False)
             if ps.returncode == 0:
                 log(f"{c.name}: landed {cand} on {remote}/{dbranch}. Your local files were not touched; "
