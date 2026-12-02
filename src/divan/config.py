@@ -49,6 +49,8 @@ class Collection:
     severity: str = "warn"
     weight: float = 1.0
     search: bool = True
+    filename: str = "{slug}.md"   # what `divan new` calls the file
+    dir: str | None = None        # folder pattern for `divan new`, relative to the corpus root
 
     def __post_init__(self):
         self._res = [glob_re(p) for p in self.paths]
@@ -128,7 +130,8 @@ def load_corpus_config(root: Path) -> CorpusConfig:
         cc.collections.append(Collection(
             name=c["name"], paths=_list(c["path"], "path"), template=c.get("template"),
             required=_list(c.get("required"), "required"), severity=sev,
-            weight=float(c.get("weight", 1.0)), search=bool(c.get("search", True))))
+            weight=float(c.get("weight", 1.0)), search=bool(c.get("search", True)),
+            filename=c.get("filename", "{slug}.md"), dir=c.get("dir")))
     return cc
 
 
@@ -154,6 +157,7 @@ class Context:
     cache_dir: Path
     denylist_file: Path | None = None
     path_mode: bool = False
+    vars: dict[str, str] = field(default_factory=dict)  # defaults for {placeholders} in `divan new`
 
     def select(self, names: list[str] | None) -> list[Corpus]:
         if not names:
@@ -242,4 +246,5 @@ def load_context(profile: str | None = None, path: str | None = None,
             raise ConfigError(f"{cfg_path}: corpus '{n}' needs a path")
         corpora[n] = Corpus(n, _expand(v["path"], cfg_path.parent).resolve(), v.get("remote"))
     _check_cache(cache, corpora)
-    return Context(pname, corpora, write, cache, denylist)
+    uvars = {str(k): str(v) for k, v in data.get("vars", {}).items()}
+    return Context(pname, corpora, write, cache, denylist, vars=uvars)

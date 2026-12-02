@@ -3,6 +3,12 @@
 All notable changes to divan are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- A collection can say what `divan new` creates: `filename` (default `{slug}.md`) and a `dir` folder pattern, with `{slug}`, `{date}`, `{title}` and your own placeholders from `--var key=value` or a `[vars]` table in the user config. Templates use the same names as `{{name}}`. This covers folder-per-item corpora such as `<person>/<date>-<topic>/TAKEAWAYS.md`.
+
 ## 0.1.0
 
 ### Added

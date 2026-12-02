@@ -87,6 +87,8 @@ template = "templates/finding.md"   # placeholders: {{title}} {{date}} {{slug}}
 required = ["title", "status"]
 severity = "error"                  # "warn" (default) or "error"
 weight = 1.5                        # search multiplier
+filename = "{slug}.md"              # what `divan new` calls the file (default shown)
+dir = "{author}/{date}-{slug}"      # folder pattern for `divan new`, from the corpus root
 
 [[collections]]
 name = "case-studies"
@@ -99,10 +101,12 @@ allow_emails = ["*@example.com"]
 
 Undeclared files belong to no collection and stay searchable.
 
+`divan new` fills `{placeholders}` in `filename`, `dir` and the template (`{{name}}` there). Built in: `slug`, `date`, `title`. Add more with `--var key=value` or a `[vars]` table in the user config (for example `author = "alice"`). A missing placeholder is an error that names it. `--dir` replaces the collection's `dir` pattern. A folder-per-item corpus can say `dir = "{author}/{date}-{slug}"` with `filename = "TAKEAWAYS.md"`.
+
 ## Commands
 
 - `divan find QUERY [--corpus C] [--collection X] [--all] [-n 8] [--json]` ranked search (SQLite FTS5, Porter stemming; title/tags/body weight 6/4/1). Results are grouped per corpus, never blended. Files one folder deep outrank deeper ones (x0.6), times the collection weight. `INDEX*.md`, `README.md` and `_template.md` are not indexed.
-- `divan new --title T [--corpus C] [--collection X] [--dir SUB]` create an entry; refuses to overwrite; prints the path.
+- `divan new --title T [--corpus C] [--collection X] [--dir SUB] [--var key=value]` create an entry; refuses to overwrite; prints the path.
 - `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
 - `divan list [--corpus C] [--collection X] [--where key=value] [--fields a,b] [--json]` replaces hand-kept index files.

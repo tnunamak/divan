@@ -61,7 +61,13 @@ def cmd_new(ctx: Context, a):
     if not name:
         raise ConfigError(f"profile '{ctx.profile}' has no write corpus; pass --corpus")
     c = ctx.select([name])[0]
-    dest = new_entry(ctx, c, a.title, a.collection, a.dir)
+    variables = {}
+    for v in a.var or []:
+        if "=" not in v:
+            raise ConfigError(f"--var wants key=value, got '{v}'")
+        k, val = v.split("=", 1)
+        variables[k] = val
+    dest = new_entry(ctx, c, a.title, a.collection, a.dir, variables)
     rel = dest.relative_to(c.root).as_posix()
     col = c.cfg.first(rel)
     if a.collection and (col is None or col.name != a.collection):
@@ -205,7 +211,8 @@ def build_parser():
     p.add_argument("--corpus")
     p.add_argument("--collection")
     p.add_argument("--title", required=True)
-    p.add_argument("--dir", help="subfolder inside the collection folder")
+    p.add_argument("--dir", help="subfolder inside the collection folder (replaces the collection's dir pattern)")
+    p.add_argument("--var", action="append", metavar="KEY=VALUE", help="value for a {key} placeholder (repeatable)")
     p.set_defaults(fn=cmd_new)
 
     p = sub.add_parser("land", parents=[cm], help="commit exactly these files, pull --rebase, push")

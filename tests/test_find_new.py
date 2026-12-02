@@ -110,3 +110,46 @@ def test_skill_command_prints_the_packaged_skill(tmp_path):
     assert r.returncode == 0, r.stderr  # works with no config at all
     assert r.stdout.startswith("---\nname: divan\n")
     assert r.stdout == (Path(__file__).parent.parent / "SKILL.md").read_text()
+
+
+WORK_TOML = '''[[collections]]
+name = "work"
+path = "*/????-??-??-*/TAKEAWAYS.md"
+template = "t.md"
+dir = "{author}/{date}-{slug}"
+filename = "TAKEAWAYS.md"
+'''
+
+
+def test_new_with_filename_and_dir_pattern(world):
+    import datetime
+    write(world.team / "divan.toml", WORK_TOML)
+    write(world.team / "t.md", "---\ntitle: {{title}}\ndate: {{date}}\nauthor: {{author}}\n---\n# {{title}}\n")
+    r = world.run("new", "--collection", "work", "--title", "Fix The Thing", "--var", "author=alice", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    d = datetime.date.today().isoformat()
+    f = world.team / "alice" / f"{d}-fix-the-thing" / "TAKEAWAYS.md"
+    assert r.stdout.strip() == str(f) and "does not match" not in r.stderr
+    assert f.read_text().startswith(f"---\ntitle: Fix The Thing\ndate: {d}\nauthor: alice\n---")
+    # refuses to overwrite
+    assert world.run("new", "--collection", "work", "--title", "Fix The Thing", "--var", "author=alice",
+                     "--profile", "team").returncode == 2
+    # the new file resolves to the collection
+    out = world.run("check", str(f), "--explain", "--profile", "team").stdout
+    assert "-> work" in out
+
+
+def test_new_vars_from_user_config_and_errors(world):
+    write(world.team / "divan.toml", WORK_TOML)
+    write(world.team / "t.md", "{{title}}\n")
+    r = world.run("new", "--collection", "work", "--title", "No Author", "--profile", "team")
+    assert r.returncode == 2 and "{author}" in r.stderr and "--var" in r.stderr
+    world.cfg.write_text(world.cfg.read_text() + '\n[vars]\nauthor = "bob"\n')
+    r = world.run("new", "--collection", "work", "--title", "Has Author", "--profile", "team")
+    assert r.returncode == 0 and "/bob/" in r.stdout
+    r = world.run("new", "--collection", "work", "--title", "Evil", "--var", "author=../x", "--profile", "team")
+    assert r.returncode == 2
+    # --dir replaces the pattern; default filename stays {slug}.md when a collection sets none
+    write(world.team / "divan.toml", '[[collections]]\nname="plain"\npath="p/*.md"\n')
+    r = world.run("new", "--collection", "plain", "--title", "Hello", "--profile", "team")
+    assert r.stdout.strip() == str(world.team / "p" / "hello.md")
