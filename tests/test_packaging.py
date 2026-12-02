@@ -181,3 +181,51 @@ def test_formula_refuses_a_sdist_that_is_not_the_tested_one():
     assert "a" * 64 in render.render(d, y, "0.2.0", "a" * 64)
     with pytest.raises(SystemExit):
         render.render(d, y, "0.2.0", "c" * 64)
+
+
+def _fake_bin(tmp_path, curl_body=""):
+    bin_ = tmp_path / "fb"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "calls"
+    log.write_text("")
+    for name in ("uv", "curl", "wget", "divan", "sh2"):
+        f = bin_ / name
+        body = curl_body if name == "curl" else ""
+        f.write_text(f'#!/bin/sh\\necho "{name} $*" >> "{log}"\\n{body}\\n'.replace("\\\\n", "\n"))
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    return bin_, log
+
+
+def test_truncated_installer_runs_nothing(tmp_path):
+    text = (ROOT / "install.sh").read_text()
+    last_line = text.rindex("\nmain ") + 1
+    cuts = sorted({int(len(text[:last_line]) * f / 40) for f in range(1, 41)} | {last_line, last_line + 2})
+    bin_, log = _fake_bin(tmp_path)
+    for n in cuts:
+        part = tmp_path / "part.sh"
+        part.write_text(text[:n])
+        env = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_BIN_HOME": str(bin_)}
+        subprocess.run(["sh", str(part)], env=env, capture_output=True, text=True)
+        assert log.read_text() == "", f"cut at {n} ran something: {log.read_text()}"
+
+
+def test_installer_stops_when_the_uv_download_fails(tmp_path):
+    bin_ = tmp_path / "nb"
+    bin_.mkdir()
+    log = tmp_path / "calls2"
+    log.write_text("")
+    curl = bin_ / "curl"
+    curl.write_text(f'#!/bin/sh\necho "curl $*" >> "{log}"\nexit 22\n')
+    curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_BIN_HOME": str(tmp_path / "nobin")}
+    r = subprocess.run(["sh", str(ROOT / "install.sh")], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "could not download" in r.stderr
+    assert log.read_text().count("curl") == 1
+
+
+def test_installer_has_no_pipe_to_sh_and_runs_main_last():
+    text = (ROOT / "install.sh").read_text()
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    assert "| sh" not in code and "|sh" not in code
+    assert text.rstrip().splitlines()[-1] == 'main "$@"'
+    assert "trap cleanup EXIT" in text and "mktemp" in text
