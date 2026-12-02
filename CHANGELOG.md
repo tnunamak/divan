@@ -5,6 +5,8 @@ All notable changes to divan are recorded here. The format follows
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-02
+
 ### Changed
 
 - `divan find` also searches each entry's frontmatter `summary` (or `description`), so a one-line summary is enough to find an entry.
