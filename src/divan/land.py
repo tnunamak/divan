@@ -1,5 +1,6 @@
 """divan land: build one commit with exactly the named files on the fetched destination tip, push only that commit, retry on a race."""
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -107,6 +108,33 @@ def one_destination(top: Path, remote: str) -> None:
                           "land needs one destination for fetch and push")
 
 
+def normalize_url(u: str) -> str:
+    """host/path with scheme, user, port, trailing .git and slashes dropped, so the
+    ssh and https forms of one repository compare equal."""
+    u = u.strip()
+    m = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.*)$", u)
+    if m:
+        host, path = m.groups()
+    else:
+        m = re.match(r"^(?:[^@/]*@)?([^/:]+):(.*)$", u)  # scp-style git@host:path
+        if not m:
+            return u.rstrip("/")
+        host, path = m.groups()
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    return f"{host.lower()}/{path}"
+
+
+def matches_configured(top: Path, remote: str, configured: str) -> None:
+    """The corpus config says where this corpus lives; the git remote is mutable
+    (an upstream setting, a checkout's .git/config). Refuse a push elsewhere."""
+    actual = git(top, "remote", "get-url", "--push", remote).stdout.strip()
+    if normalize_url(actual) != normalize_url(configured):
+        raise ConfigError(f"remote '{remote}' does not point at this corpus's configured "
+                          "remote (divan.toml `remote`); refusing to push")
+
+
 def _before_push(top: Path, candidate: str) -> None:
     """Seam between building the candidate and pushing it (tests use it to race)."""
 
@@ -151,6 +179,8 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             raise ConfigError(f"{c.name}: detached HEAD; check out a branch first")
         remote, dbranch = destination(top, branch)
         one_destination(top, remote)
+        if c.remote:
+            matches_configured(top, remote, c.remote)
         last, base = "", None
         for attempt in range(retries + 1):
             tip = fetch_tip(top, remote, dbranch)

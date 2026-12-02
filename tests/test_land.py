@@ -53,3 +53,34 @@ def test_land_refuses_shared_corpus_with_errors(world):
 def test_land_rejects_file_outside_profile(world):
     r = world.run("land", str(world.priv / "notes" / "secret-plan.md"), "-m", "x", "--profile", "team")
     assert r.returncode == 2
+
+
+def _set_remote(world, url):
+    text = world.cfg.read_text()
+    world.cfg.write_text(text.replace(f'path = "{world.team}"', f'path = "{world.team}"\nremote = "{url}"'))
+
+
+def test_land_refuses_when_push_remote_is_not_the_configured_one(world):
+    bare = setup_repo(world, world.tmp)
+    _set_remote(world, "https://github.com/acme/corpus.git")
+    write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
+    r = world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team")
+    assert r.returncode != 0
+    assert "origin" in r.stderr and "configured" in r.stderr
+    assert g(bare, "log", "--format=%s", "main").split("\n")[0] == "init"
+
+
+def test_land_accepts_the_configured_remote(world):
+    bare = setup_repo(world, world.tmp)
+    _set_remote(world, str(bare))
+    write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
+    r = world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+
+
+def test_ssh_and_https_forms_of_one_repo_are_equal():
+    from divan.land import normalize_url as n
+    same = {n("git@github.com:Acme/corpus.git"), n("https://github.com/Acme/corpus"),
+            n("ssh://git@github.com/Acme/corpus.git/"), n("https://user:tok@github.com/Acme/corpus.git")}
+    assert len(same) == 1
+    assert n("git@github.com:Acme/other.git") not in same
