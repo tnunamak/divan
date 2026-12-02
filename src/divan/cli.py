@@ -169,7 +169,48 @@ def cmd_guide(ctx: Context, a):
     return 0
 
 
+_STOP = set("the a an and or of for to in on with from by is are as at be this that how what why when into over via vs not no".split())
+
+
+def _tags(fm: dict) -> list[str]:
+    t = fm.get("tags")
+    if isinstance(t, str):
+        t = t.split(",")
+    return [str(x).strip().lower() for x in t or [] if str(x).strip()]
+
+
+def _topics(ctx: Context, a) -> list[dict]:
+    """One row per top-level folder: entry count and the 3 commonest tags (else title words)."""
+    from collections import Counter
+    out = []
+    for c in ctx.select(a.corpus):
+        with ix.session(ctx, c) as db:
+            rows = ix.listing(db)
+        groups: dict[str, list] = {}
+        for path, title, fmj, col, mtime_ns in rows:
+            if a.collection and col != a.collection:
+                continue
+            top = path.split("/", 1)[0] if "/" in path else "(root)"
+            groups.setdefault(top, []).append((title, json.loads(fmj)))
+        for top, items in sorted(groups.items()):
+            tags = Counter(t for _, fm in items for t in set(_tags(fm)))
+            if not tags:
+                tags = Counter(w for title, _ in items for w in set(re.findall(r"[a-z][a-z0-9-]{3,}", title.lower()))
+                               if w not in _STOP)
+            top3 = [k for k, _ in sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))[:3]]
+            out.append({"corpus": c.name, "folder": top, "entries": len(items), "keywords": top3})
+    return out
+
+
 def cmd_list(ctx: Context, a):
+    if a.topics:
+        rows = _topics(ctx, a)
+        if a.json:
+            _emit(rows)
+        else:
+            for r in rows:
+                print(f"{r['corpus']}:{r['folder']} | {r['entries']} entries | {', '.join(r['keywords'])}")
+        return 0
     where = []
     for w in a.where or []:
         if "=" not in w:
@@ -309,6 +350,8 @@ def build_parser():
     p.add_argument("--corpus", action="append")
     p.add_argument("--collection")
     p.add_argument("--where", action="append", metavar="KEY=VALUE")
+    p.add_argument("--topics", action="store_true",
+                   help="one line per top-level folder: entry count and its top 3 tags (else title words)")
     p.add_argument("--since", metavar="SPAN", help="only entries dated within a span such as 7d, 2w or 3m "
                    "(frontmatter date/updated/created, else file mtime)")
     p.add_argument("--fields", help="comma-separated frontmatter fields to show")
