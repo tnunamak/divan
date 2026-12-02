@@ -3,6 +3,9 @@
 The folder is opened once with O_DIRECTORY|O_NOFOLLOW and checked on that descriptor (owned by
 you, not writable by others); every later create, stat, list and unlink is relative to the
 descriptor with O_NOFOLLOW, so a symlink swapped in afterwards cannot redirect it.
+
+The state and log roots are trusted as named by your environment (XDG_STATE_HOME, DIVAN_HOOK_LOG):
+only the final folder and its contents are pinned, not its ancestors. See SECURITY.md, "Threat model".
 """
 import os
 import stat

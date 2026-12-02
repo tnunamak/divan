@@ -19,6 +19,19 @@ Send enough detail to reproduce the issue: the divan version or commit, the
 command you ran, a minimal config (no secrets), what you expected, and what
 happened.
 
+## Threat model
+
+**Defended.** Content that comes from outside you: corpora and clones (repo hooks, git filters,
+`.gitattributes`, `divan.toml` values, note text); agent hook payloads; other local users; a git
+remote that differs from the one the corpus config names; and races between divan's own processes
+(hooks, config edits, `land` retries).
+
+**Not defended.** A process running as the same user. It can already edit `~/.config`,
+`~/.local/state`, `.git/config` and your shell startup files, and divan cannot protect you from
+changes you could make yourself. The state and log folders are trusted as your environment names
+them (`XDG_STATE_HOME`, `DIVAN_HOOK_LOG`); divan pins only the final folder and what is inside it,
+not the folders above it.
+
 ## What divan does and does not protect against
 
 - A profile decides which repos divan opens and which index files it uses. It
