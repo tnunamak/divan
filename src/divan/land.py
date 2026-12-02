@@ -37,28 +37,70 @@ def literal_file(path: Path) -> None:
         raise ConfigError(f"{path}: not a regular file (no directories, globs or symlinks)")
 
 
-def commit_blobs(top: Path, blobs: dict[str, tuple[bytes, str]], message: str) -> str | None:
-    """Commit exactly these (path -> bytes, mode) on HEAD without touching the working
-    tree or other staged changes. Returns the new commit, or None if nothing changed."""
+def build_commit(top: Path, parent: str | None, blobs: dict[str, tuple[bytes, str]], message: str) -> str | None:
+    """A commit on `parent` that changes only these (path -> bytes, mode). Touches neither the
+    working tree, the index nor any ref. Returns None if it would change nothing."""
     gitdir = Path(git(top, "rev-parse", "--absolute-git-dir").stdout.strip())
-    head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False)
-    head_sha = head.stdout.strip() if head.returncode == 0 else None
     with tempfile.TemporaryDirectory(dir=gitdir) as td:
         env = dict(os.environ, GIT_INDEX_FILE=os.path.join(td, "index"))
-        if head_sha:
-            git(top, "read-tree", head_sha, env=env)
+        if parent:
+            git(top, "read-tree", parent, env=env)
         for rel, (data, mode) in blobs.items():
             sha = subprocess.run(["git", "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
                                  capture_output=True, check=True).stdout.decode().strip()
             git(top, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{rel}", env=env)
         tree = git(top, "write-tree", env=env).stdout.strip()
-    if head_sha and tree == git(top, "rev-parse", f"{head_sha}^{{tree}}").stdout.strip():
+    if parent and tree == git(top, "rev-parse", f"{parent}^{{tree}}").stdout.strip():
         return None
-    args = ["commit-tree", tree, "-m", message] + (["-p", head_sha] if head_sha else [])
-    new = git(top, *args).stdout.strip()
-    git(top, "update-ref", "-m", "divan land", "HEAD", new, head_sha or "")
-    git(top, "reset", "-q", "--", *blobs, check=False)  # sync the index entries for these paths
-    return new
+    return git(top, "commit-tree", tree, "-m", message, *(["-p", parent] if parent else [])).stdout.strip()
+
+
+def destination(top: Path, branch: str) -> tuple[str, str]:
+    """(remote, branch) that a push of this branch targets: its upstream, else origin."""
+    remotes = git(top, "remote").stdout.split()
+    remote = git(top, "config", "--get", f"branch.{branch}.remote", check=False).stdout.strip()
+    merge = git(top, "config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
+    if not remote or remote == ".":
+        remote = "origin" if "origin" in remotes else (remotes[0] if len(remotes) == 1 else "")
+    if remote not in remotes:
+        raise ConfigError("cannot tell which remote to push to; set an upstream for this branch")
+    return remote, merge.removeprefix("refs/heads/") or branch
+
+
+def fetch_tip(top: Path, remote: str, branch: str) -> str:
+    tmp = f"refs/divan/tmp-{os.getpid()}"
+    r = git(top, "fetch", "-q", remote, f"+refs/heads/{branch}:{tmp}", check=False)
+    if r.returncode != 0:
+        raise ConfigError(f"cannot fetch {remote}/{branch}: {r.stderr.strip()}")
+    try:
+        return git(top, "rev-parse", tmp).stdout.strip()
+    finally:
+        git(top, "update-ref", "-d", tmp, check=False)
+
+
+def fast_forward_local(top: Path, branch: str, old: str, cand: str, own: list[str], log) -> bool:
+    """Move the local branch from `old` to `cand` and bring the working tree along, but only when
+    that is a true fast-forward that cannot disturb uncommitted work. Otherwise leave it alone."""
+    if git(top, "merge-base", "--is-ancestor", old, cand, check=False).returncode != 0:
+        return False
+    raw = git(top, "diff", "--name-status", "--no-renames", "-z", old, cand).stdout.split("\0")
+    others = [(raw[i], raw[i + 1]) for i in range(0, len(raw) - 1, 2) if raw[i + 1] not in own]
+    for _, p in others:
+        if git(top, "status", "--porcelain", "--", p).stdout.strip():
+            return False
+    if git(top, "update-ref", f"refs/heads/{branch}", cand, old, check=False).returncode != 0:
+        return False
+    git(top, "reset", "-q", cand, "--", *own, check=False)  # index only; the files already hold these bytes
+    for st, p in others:
+        if st == "D":
+            git(top, "rm", "-q", "--", p, check=False)
+        else:
+            git(top, "checkout", cand, "--", p, check=False)
+    return True
+
+
+def _before_push(top: Path, candidate: str) -> None:
+    """Seam between building the candidate and pushing it (tests use it to race)."""
 
 
 def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=print) -> list[str]:
@@ -79,43 +121,52 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
                     log(f"{c.name}:{f.path}:{f.line}: {f.rule}: {f.message}")
                 raise ConfigError(f"refusing to land in shared corpus '{c.name}': divan check has errors")
         top = Path(git(c.root, "rev-parse", "--show-toplevel").stdout.strip())
-        has_remote = bool(git(top, "remote").stdout.split())
-        if has_remote and git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0:
-            ahead = git(top, "rev-list", "--count", "HEAD", "--not", "--remotes").stdout.strip()
-            if ahead != "0":
-                raise ConfigError(f"{c.name}: the branch has {ahead} unpushed commit(s) besides this one; "
-                                  "push or reset them first, so land publishes only your files")
         blobs = {}
         for r in rels:
             rel_top = os.path.relpath(os.path.realpath(c.root / r), os.path.realpath(top))
             mode = "100755" if os.access(c.root / r, os.X_OK) else "100644"
             blobs[rel_top] = (data[r], mode)
-        sha = commit_blobs(top, blobs, message)
-        if sha is None:
-            log(f"{c.name}: nothing to land (files unchanged)")
-            continue
+        own = list(blobs)
+        head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() or None
         branch = git(top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-        if not has_remote:
-            log(f"{c.name}: committed {sha[:10]} (no remote, not pushed)")
-            shas.append(sha)
+        if not git(top, "remote").stdout.split():
+            cand = build_commit(top, head, blobs, message)
+            if cand is None:
+                log(f"{c.name}: nothing to land (files unchanged)")
+                continue
+            git(top, "update-ref", "-m", "divan land", "HEAD", cand, head or "")
+            git(top, "reset", "-q", "--", *own, check=False)
+            log(f"{c.name}: committed {cand[:10]} (no remote, not pushed)")
+            shas.append(cand)
             continue
+        if branch == "HEAD":
+            raise ConfigError(f"{c.name}: detached HEAD; check out a branch first")
+        remote, dbranch = destination(top, branch)
         last = ""
         for attempt in range(retries + 1):
-            if git(top, "ls-remote", "--exit-code", "--heads", "origin", branch, check=False).returncode == 0:
-                pr = git(top, "pull", "--rebase", "--autostash", "origin", branch, check=False)
-                if pr.returncode != 0:
-                    last = pr.stderr.strip()
-                    git(top, "rebase", "--abort", check=False)
-                    time.sleep(0.3 * (attempt + 1))
-                    continue
-            ps = git(top, "push", "-u", "origin", f"HEAD:{branch}", check=False)
+            tip = fetch_tip(top, remote, dbranch)
+            # the candidate sits on the destination tip: only your checked files differ from it
+            cand = build_commit(top, tip, blobs, message)
+            if cand is None:
+                log(f"{c.name}: nothing to land (files unchanged)")
+                break
+            if git(top, "rev-list", "--count", f"{tip}..{cand}").stdout.strip() != "1":
+                raise ConfigError(f"{c.name}: internal error: outgoing range is not exactly one commit")
+            _before_push(top, cand)
+            ps = git(top, "push", remote, f"{cand}:refs/heads/{dbranch}", check=False)  # this SHA, never HEAD
             if ps.returncode == 0:
+                moved = (branch == dbranch and head is not None
+                         and fast_forward_local(top, branch, head, cand, own, log))
+                if moved:
+                    git(top, "update-ref", f"refs/remotes/{remote}/{dbranch}", cand, check=False)
+                    log(f"{c.name}: landed {cand[:10]} on {remote}/{dbranch}")
+                else:
+                    log(f"{c.name}: landed {cand[:10]} on {remote}/{dbranch}; the local branch was left "
+                        "alone (it has other commits or changes); run git pull when ready")
+                shas.append(cand)
                 break
             last = ps.stderr.strip()
             time.sleep(0.3 * (attempt + 1))
         else:
-            raise ConfigError(f"{c.name}: committed locally but push failed after {retries + 1} tries: {last}")
-        sha = git(top, "rev-parse", "HEAD").stdout.strip()
-        log(f"{c.name}: landed {sha[:10]} on {branch}")
-        shas.append(sha)
+            raise ConfigError(f"{c.name}: push failed after {retries + 1} tries: {last}")
     return shas

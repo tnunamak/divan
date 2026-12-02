@@ -168,16 +168,74 @@ def test_land_uses_literal_pathspecs(world):
     assert "notes/a.md" not in git(world.team, "ls-files")
 
 
-def test_land_refuses_when_branch_has_other_unpushed_commits(world):
+def commit(repo, msg):
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", msg)
+
+
+def test_land_publishes_only_its_own_commit_not_other_local_ones(world):
     bare = repo_with_remote(world)
     write(world.team / "notes" / "secretish.md", GOOD)
-    git(world.team, "add", "-A")
-    git(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "local only")
+    commit(world.team, "local only")
     write(world.team / "notes" / "g.md", GOOD)
     r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
-    assert r.returncode == 2 and "unpushed" in r.stderr
-    assert git(bare, "log", "--format=%s", "main").split("\n")[0] == "init"
-    assert "g.md" not in git(world.team, "ls-files")
+    assert r.returncode == 0, r.stderr
+    assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
+    assert "left alone" in r.stderr
+    assert git(world.team, "log", "--format=%s", "-1") == "local only\n"  # local branch untouched
+
+
+def test_commit_already_on_a_second_remote_is_not_pushed_to_origin(world):
+    bare = repo_with_remote(world)
+    second = world.tmp / "second.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(second)], check=True)
+    git(world.team, "remote", "add", "second", str(second))
+    write(world.team / "notes" / "onsecond.md", GOOD)
+    commit(world.team, "only for second")
+    git(world.team, "push", "-q", "second", "main")
+    write(world.team / "notes" / "g.md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
+    assert "onsecond.md" not in git(bare, "ls-tree", "-r", "--name-only", "main")
+
+
+def test_push_is_bound_to_the_candidate_not_head(world, monkeypatch):
+    import divan.land as L
+    bare = repo_with_remote(world)
+    write(world.team / "notes" / "g.md", GOOD)
+
+    def other_agent_commits(top, cand):
+        write(world.team / "notes" / "late.md", GOOD)
+        commit(world.team, "late local commit")
+    monkeypatch.setattr(L, "_before_push", other_agent_commits)
+    for k, v in world.env.items():
+        monkeypatch.setenv(k, v)
+    land(load_context("team", None), [str(world.team / "notes" / "g.md")], "g", log=lambda s: None)
+    assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
+    assert git(world.team, "log", "--format=%s", "-1") == "late local commit\n"
+
+
+def test_destination_moving_rebuilds_on_the_new_tip(world, monkeypatch):
+    import divan.land as L
+    bare = repo_with_remote(world)
+    other = world.tmp / "other2"
+    subprocess.run(["git", "clone", "-q", str(bare), str(other)], check=True)
+    write(world.team / "notes" / "g.md", GOOD)
+    calls = []
+
+    def move(top, cand):
+        if not calls:  # first attempt only: someone pushes to the destination first
+            write(other / "theirs.md", "t\n")
+            commit(other, "theirs")
+            git(other, "push", "-q")
+        calls.append(cand)
+    monkeypatch.setattr(L, "_before_push", move)
+    for k, v in world.env.items():
+        monkeypatch.setenv(k, v)
+    land(load_context("team", None), [str(world.team / "notes" / "g.md")], "g", log=lambda s: None)
+    assert len(calls) == 2
+    assert git(bare, "log", "--format=%s", "main").split() == ["g", "theirs", "init"]
 
 
 def test_land_commits_the_bytes_check_inspected(world, monkeypatch):
@@ -211,3 +269,17 @@ def test_check_rejects_paths_outside_the_corpus(world, outside):
     assert r.returncode == 2
     r = world.run("check", "notes/does-not-exist.md", "--profile", "team")
     assert r.returncode == 2
+
+
+def test_check_expands_directories_and_files(world):
+    write(world.team / "deep" / "er" / "bad.md", "---\ntitle: [unclosed\n---\n")
+    write(world.team / "deep" / "ok.md", "# fine\n")
+    for arg in ("deep", "deep/", str(world.team / "deep")):
+        d = jq(world.run("check", arg, "--profile", "team", "--json", "--explain"))
+        assert {e["path"] for e in d["explain"]} == {"deep/er/bad.md", "deep/ok.md"}, arg
+        assert [f["path"] for f in d["findings"] if f["rule"] == "frontmatter"] == ["deep/er/bad.md"]
+    d = jq(world.run("check", "deep/er/bad.md", "--profile", "team", "--json", "--explain"))
+    assert [e["path"] for e in d["explain"]] == ["deep/er/bad.md"] and d["errors"] == 1
+    os.symlink("deep", world.team / "linked")
+    d = jq(world.run("check", "linked", "--profile", "team", "--json", "--explain"))
+    assert len(d["explain"]) == 2
