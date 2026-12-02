@@ -1,0 +1,208 @@
+"""One FTS5 index per corpus, outside git, updated incrementally under a file lock."""
+import contextlib
+import fcntl
+import os
+import re
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Corpus
+from .doc import fm_json, parse
+
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".worktrees"}
+SKIP_NAMES = {"INDEX.md", "README.md", "_template.md"}
+BODY_CAP = 200_000
+SCHEMA = 4
+
+
+def is_indexable(name: str) -> bool:
+    return name.endswith(".md") and name not in SKIP_NAMES and not name.startswith("INDEX-")
+
+
+def walk_md(root: Path, only_indexable=True):
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        for fn in fns:
+            if fn.endswith(".md") and (not only_indexable or is_indexable(fn)):
+                full = Path(dp) / fn
+                yield full.relative_to(root).as_posix(), full
+
+
+@contextlib.contextmanager
+def locked(db_path: Path):
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(db_path) + ".lock", "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path, timeout=60, isolation_level=None)
+    db.execute("PRAGMA journal_mode=WAL")
+    if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
+        db.executescript("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS kv;")
+        db.execute(f"PRAGMA user_version={SCHEMA}")
+    db.execute("""CREATE TABLE IF NOT EXISTS meta(
+        id INTEGER PRIMARY KEY, path TEXT UNIQUE, mtime_ns INTEGER, size INTEGER,
+        title TEXT, fm TEXT, collection TEXT, searchable INTEGER, w REAL)""")
+    db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
+        title, tags, body, tokenize='porter unicode61')""")
+    db.execute("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)")
+    return db
+
+
+def _kv(db, k):
+    r = db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+    return r[0] if r else None
+
+
+def _tag(cfg, rel):
+    """(collection name, searchable, weight) for a path."""
+    col = cfg.first(rel)
+    depth_w = 1.0 if rel.count("/") <= 1 else 0.6  # entries outrank nested evidence files
+    if col is None:
+        return None, 1, depth_w
+    return col.name, int(col.search), depth_w * col.weight
+
+
+def refresh(db, corpus: Corpus):
+    cfg = corpus.cfg
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if _kv(db, "root") != str(corpus.root):
+            db.execute("DELETE FROM meta")
+            db.execute("DELETE FROM fts")
+            db.execute("INSERT OR REPLACE INTO kv VALUES('root',?)", (str(corpus.root),))
+        retag = _kv(db, "cfg") != cfg.fingerprint
+        known = {r[0]: r[1:] for r in db.execute("SELECT path,mtime_ns,size,id FROM meta")}
+        seen = set()
+        for rel, full in walk_md(corpus.root):
+            try:
+                st = full.stat()
+            except OSError:
+                continue
+            seen.add(rel)
+            old = known.get(rel)
+            col, srch, w = _tag(cfg, rel)
+            if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
+                if retag:
+                    db.execute("UPDATE meta SET collection=?,searchable=?,w=? WHERE id=?",
+                               (col, srch, w, old[2]))
+                continue
+            try:
+                text = full.read_text(encoding="utf-8", errors="replace")[:BODY_CAP * 2]
+            except OSError:
+                continue
+            d = parse(text, full.name)
+            if old:
+                db.execute("DELETE FROM fts WHERE rowid=?", (old[2],))
+                db.execute("DELETE FROM meta WHERE id=?", (old[2],))
+            cur = db.execute(
+                "INSERT INTO meta(path,mtime_ns,size,title,fm,collection,searchable,w) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (rel, st.st_mtime_ns, st.st_size, d.title, fm_json(d.fm), col, srch, w))
+            db.execute("INSERT INTO fts(rowid,title,tags,body) VALUES(?,?,?,?)",
+                       (cur.lastrowid, d.title, d.tags, d.body[:BODY_CAP]))
+        for rel, (_, _, rid) in known.items():
+            if rel not in seen:
+                db.execute("DELETE FROM fts WHERE rowid=?", (rid,))
+                db.execute("DELETE FROM meta WHERE id=?", (rid,))
+        db.execute("INSERT OR REPLACE INTO kv VALUES('cfg',?)", (cfg.fingerprint,))
+        db.execute("INSERT OR REPLACE INTO kv VALUES('updated',strftime('%s','now'))")
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+
+
+def open_fresh(ctx, corpus: Corpus, rebuild=False) -> sqlite3.Connection:
+    """Open the corpus index, brought up to date under the file lock."""
+    path = ctx.index_path(corpus)
+    with locked(path):
+        db = _connect(path)
+        if rebuild:
+            db.execute("DELETE FROM kv WHERE k='root'")
+        refresh(db, corpus)
+    return db
+
+
+def terms(words):
+    out = []
+    for w in words:
+        out += re.findall(r"[A-Za-z0-9_]+", w)
+    return [t for t in out if len(t) > 1 or t.isdigit()]
+
+
+@dataclass
+class Hit:
+    path: str
+    title: str
+    snippet: str
+    collection: str | None
+
+
+def search(db, ts, mode, collection=None, include_all=False, n=8, path_prefix=None):
+    q = (" AND " if mode == "AND" else " OR ").join(f'"{t}"' for t in ts)
+    where, params = "fts MATCH ?", [q]
+    if collection:
+        where += " AND m.collection = ?"
+        params.append(collection)
+    elif not include_all:
+        where += " AND m.searchable = 1"
+    if path_prefix:
+        where += " AND m.path LIKE ?"
+        params.append(path_prefix.strip("/") + "/%")
+    total = db.execute(f"SELECT count(*) FROM fts JOIN meta m ON m.id=fts.rowid WHERE {where}",
+                       params).fetchone()[0]
+    rows = db.execute(
+        f"""SELECT m.path, m.title, snippet(fts,2,'[',']','...',10), m.collection
+            FROM fts JOIN meta m ON m.id=fts.rowid WHERE {where}
+            ORDER BY bm25(fts,6.0,4.0,1.0) * m.w, m.path LIMIT ?""", params + [n]).fetchall()
+    return total, [Hit(*r) for r in rows]
+
+
+def find(db, words, **kw):
+    """divan-find's query handling: all words must match; else fall back to any word."""
+    ts = terms(words)
+    if not ts:
+        return 0, [], False
+    total, hits = search(db, ts, "AND", **kw)
+    if hits or len(ts) < 2:
+        return total, hits, False
+    total, hits = search(db, ts, "OR", **kw)
+    return total, hits, bool(hits)
+
+
+def listing(db):
+    return db.execute("SELECT path,title,fm,collection FROM meta ORDER BY path").fetchall()
+
+
+def status(ctx, corpus: Corpus) -> dict:
+    """Index freshness without creating or modifying anything."""
+    p = ctx.index_path(corpus)
+    out = {"index": str(p), "indexed": 0, "stale": None, "updated": None}
+    if not p.exists():
+        return out
+    db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=30)
+    try:
+        known = {r[0]: (r[1], r[2]) for r in db.execute("SELECT path,mtime_ns,size FROM meta")}
+        upd = db.execute("SELECT v FROM kv WHERE k='updated'").fetchone()
+    except sqlite3.Error:
+        return out
+    finally:
+        db.close()
+    out["indexed"] = len(known)
+    out["updated"] = int(upd[0]) if upd and upd[0] else None
+    stale, seen = 0, set()
+    for rel, full in walk_md(corpus.root):
+        seen.add(rel)
+        st = full.stat()
+        if known.get(rel) != (st.st_mtime_ns, st.st_size):
+            stale += 1
+    stale += len(set(known) - seen)
+    out["stale"] = stale
+    return out

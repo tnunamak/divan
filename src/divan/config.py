@@ -1,0 +1,218 @@
+"""User config (corpora, profiles) and per-corpus divan.toml."""
+import hashlib
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_CONFIG = "~/.config/divan/config.toml"
+DEFAULT_CACHE = "~/.cache/divan"
+
+
+class ConfigError(Exception):
+    pass
+
+
+def glob_re(g: str) -> re.Pattern:
+    if g.endswith("/"):
+        g += "**"
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif g.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif g[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif g[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(g[i])
+            i += 1
+    return re.compile("^" + out + "$")
+
+
+@dataclass
+class Collection:
+    name: str
+    paths: list[str]
+    template: str | None = None
+    required: list[str] = field(default_factory=list)
+    severity: str = "warn"
+    weight: float = 1.0
+    search: bool = True
+
+    def __post_init__(self):
+        self._res = [glob_re(p) for p in self.paths]
+
+    def matches(self, rel: str) -> bool:
+        return any(r.match(rel) for r in self._res)
+
+    def base_dir(self) -> str:
+        """Static folder prefix of the first path glob (where `divan new` writes)."""
+        parts = []
+        for seg in self.paths[0].split("/")[:-1]:
+            if re.search(r"[*?\[]", seg):
+                break
+            parts.append(seg)
+        return "/".join(parts)
+
+
+@dataclass
+class CorpusConfig:
+    name: str | None = None
+    shared: bool = False
+    allow_emails: list[str] = field(default_factory=list)
+    collections: list[Collection] = field(default_factory=list)
+    fingerprint: str = ""
+
+    def resolve(self, rel: str) -> list[Collection]:
+        return [c for c in self.collections if c.matches(rel)]
+
+    def first(self, rel: str) -> Collection | None:
+        r = self.resolve(rel)
+        return r[0] if r else None
+
+    def collection(self, name: str) -> Collection | None:
+        return next((c for c in self.collections if c.name == name), None)
+
+
+def _list(v, what) -> list[str]:
+    if v is None:
+        return []
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, list) and all(isinstance(x, str) for x in v):
+        return v
+    raise ConfigError(f"{what} must be a string or list of strings")
+
+
+def load_corpus_config(root: Path) -> CorpusConfig:
+    p = root / "divan.toml"
+    if not p.is_file():
+        return CorpusConfig()
+    raw = p.read_bytes()
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ConfigError(f"{p}: {e}") from e
+    cc = CorpusConfig(fingerprint=hashlib.sha1(raw).hexdigest())
+    corpus = data.get("corpus", {})
+    cc.name = corpus.get("name")
+    cc.shared = bool(corpus.get("shared", False))
+    cc.allow_emails = _list(data.get("check", {}).get("allow_emails"), "[check] allow_emails")
+    for i, c in enumerate(data.get("collections", [])):
+        if "name" not in c or "path" not in c:
+            raise ConfigError(f"{p}: collection #{i + 1} needs name and path")
+        sev = c.get("severity", "warn")
+        if sev not in ("warn", "error"):
+            raise ConfigError(f"{p}: collection {c['name']}: severity must be warn or error")
+        cc.collections.append(Collection(
+            name=c["name"], paths=_list(c["path"], "path"), template=c.get("template"),
+            required=_list(c.get("required"), "required"), severity=sev,
+            weight=float(c.get("weight", 1.0)), search=bool(c.get("search", True))))
+    return cc
+
+
+@dataclass
+class Corpus:
+    name: str
+    root: Path
+    remote: str | None = None
+    _cfg: CorpusConfig | None = None
+
+    @property
+    def cfg(self) -> CorpusConfig:
+        if self._cfg is None:
+            self._cfg = load_corpus_config(self.root)
+        return self._cfg
+
+
+@dataclass
+class Context:
+    profile: str
+    corpora: dict[str, Corpus]
+    write: str | None
+    cache_dir: Path
+    denylist_file: Path | None = None
+    path_mode: bool = False
+
+    def select(self, names: list[str] | None) -> list[Corpus]:
+        if not names:
+            return list(self.corpora.values())
+        out = []
+        for n in names:
+            if n not in self.corpora:
+                raise ConfigError(
+                    f"corpus '{n}' is not in profile '{self.profile}' "
+                    f"(its corpora: {', '.join(self.corpora) or 'none'})")
+            out.append(self.corpora[n])
+        return out
+
+    def shared_names(self) -> set[str]:
+        return {n for n, c in self.corpora.items() if c.cfg.shared}
+
+    def index_path(self, c: Corpus) -> Path:
+        if self.path_mode:
+            h = hashlib.sha1(str(c.root).encode()).hexdigest()[:8]
+            return self.cache_dir / f"path-{c.name}-{h}.sqlite"
+        return self.cache_dir / f"{c.name}.sqlite"
+
+
+def _expand(p: str, base: Path | None = None) -> Path:
+    q = Path(os.path.expanduser(p))
+    return q if q.is_absolute() or base is None else base / q
+
+
+def load_context(profile: str | None = None, path: str | None = None,
+                 config: str | None = None, env=os.environ) -> Context:
+    cache = Path(os.path.expanduser(env.get("DIVAN_CACHE", DEFAULT_CACHE)))
+    cfg_path = Path(os.path.expanduser(config or env.get("DIVAN_CONFIG", DEFAULT_CONFIG)))
+    data: dict = {}
+    if cfg_path.is_file():
+        try:
+            data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{cfg_path}: {e}") from e
+    deny = data.get("check", {}).get("denylist_file")
+    denylist = _expand(deny, cfg_path.parent) if deny else None
+
+    if path:
+        root = Path(os.path.expanduser(path)).resolve()
+        if not root.is_dir():
+            raise ConfigError(f"--path {path}: not a directory")
+        c = Corpus(root.name, root)
+        name = c.cfg.name or root.name
+        c.name = re.sub(r"[^\w.-]+", "-", name)
+        return Context("(path)", {c.name: c}, c.name, cache, denylist, path_mode=True)
+
+    if not data.get("corpora"):
+        raise ConfigError(
+            f"no corpora configured (looked for {cfg_path}); "
+            "pass --path DIR to work on one repo directly")
+    corpora = {}
+    for n, v in data["corpora"].items():
+        if "path" not in v:
+            raise ConfigError(f"{cfg_path}: corpus '{n}' needs a path")
+        corpora[n] = Corpus(n, _expand(v["path"], cfg_path.parent).resolve(), v.get("remote"))
+    pname = profile or env.get("DIVAN_PROFILE") or "default"
+    profiles = data.get("profiles", {})
+    if pname not in profiles:
+        if pname != "default":
+            raise ConfigError(f"profile '{pname}' not found in {cfg_path}")
+        prof = {"corpora": list(corpora), "write": next(iter(corpora)) if len(corpora) == 1 else None}
+    else:
+        prof = profiles[pname]
+    names = prof.get("corpora", [])
+    unknown = [n for n in names if n not in corpora]
+    if unknown:
+        raise ConfigError(f"profile '{pname}' lists unknown corpora: {', '.join(unknown)}")
+    write = prof.get("write")
+    if write and write not in names:
+        raise ConfigError(f"profile '{pname}': write corpus '{write}' is not in its corpora list")
+    return Context(pname, {n: corpora[n] for n in names}, write, cache, denylist)

@@ -1,0 +1,236 @@
+"""divan command line."""
+import argparse
+import datetime
+import json
+import re
+import sys
+from pathlib import Path
+
+from . import index as ix
+from .check import check_corpus, findings_json
+from .config import ConfigError, Context, load_context
+from .land import land
+from .write import new_entry
+
+
+def _common():
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--profile", help="profile name (default: $DIVAN_PROFILE, then 'default')")
+    p.add_argument("--path", help="work on one repo directly, without user config (CI)")
+    return p
+
+
+def _emit(obj):
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def cmd_find(ctx: Context, a):
+    corpora = ctx.select(a.corpus)
+    sections = []
+    for c in corpora:
+        db = ix.open_fresh(ctx, c, rebuild=a.rebuild)
+        total, hits, weak = ix.find(db, a.query, collection=a.collection, include_all=a.all, n=a.n)
+        db.close()
+        sections.append((c, total, hits, weak))
+    if a.json:
+        _emit({"profile": ctx.profile, "query": " ".join(a.query), "corpora": [
+            {"corpus": c.name, "total": t, "weak": w, "hits": [
+                {"corpus": c.name, "path": h.path, "title": h.title, "collection": h.collection,
+                 "snippet": re.sub(r"\s+", " ", h.snippet).strip()} for h in hits]}
+            for c, t, hits, w in sections]})
+        return 0
+    if not ix.terms(a.query):
+        print("divan: no searchable words in query", file=sys.stderr)
+        return 2
+    for c, total, hits, weak in sections:
+        print(f"== {c.name}" + (" (weak match: no entry has all words; showing entries with any word)" if weak else ""))
+        if not hits:
+            print("no match; try synonyms or fewer words")
+        for h in hits:
+            snip = re.sub(r"\s+", " ", h.snippet).strip()[:90]
+            title = h.title if len(h.title) <= 90 else h.title[:87] + "..."
+            print(f"{c.name}:{h.path} | {title} | {snip}")
+        if total > len(hits):
+            print(f"{total - len(hits)} more; add terms, or use -n, --collection, --all")
+    return 0
+
+
+def cmd_new(ctx: Context, a):
+    name = a.corpus or ctx.write
+    if not name:
+        raise ConfigError(f"profile '{ctx.profile}' has no write corpus; pass --corpus")
+    c = ctx.select([name])[0]
+    dest = new_entry(ctx, c, a.title, a.collection, a.dir)
+    rel = dest.relative_to(c.root).as_posix()
+    col = c.cfg.first(rel)
+    if a.collection and (col is None or col.name != a.collection):
+        print(f"note: {rel} does not match the paths of collection '{a.collection}'", file=sys.stderr)
+    ix.open_fresh(ctx, c).close()
+    print(dest)
+    return 0
+
+
+def cmd_land(ctx: Context, a):
+    land(ctx, a.files, a.m, log=lambda s: print(s, file=sys.stderr))
+    return 0
+
+
+def _rel_files(c, files):
+    out = []
+    for f in files:
+        p = Path(f).expanduser().absolute()
+        try:
+            out.append(p.resolve().relative_to(c.root).as_posix())
+        except ValueError:
+            out.append(f)  # already relative to the corpus root
+    return out
+
+
+def cmd_check(ctx: Context, a):
+    corpora = ctx.select(a.corpus)
+    if a.files and len(corpora) > 1:
+        corpora = [c for c in corpora if any(
+            Path(f).expanduser().absolute().resolve().is_relative_to(c.root) for f in a.files)]
+        if not corpora:
+            raise ConfigError("none of the files is inside a corpus of this profile")
+    allf, rows_all = [], []
+    for c in corpora:
+        files = _rel_files(c, a.files) if a.files else None
+        fs, rows = check_corpus(ctx, c, files, a.explain)
+        allf += fs
+        rows_all += [dict(r, corpus=c.name) for r in rows]
+    errors = sum(f.severity == "error" for f in allf)
+    if a.json:
+        _emit({"errors": errors, "warnings": len(allf) - errors, "findings": findings_json(allf),
+               **({"explain": rows_all} if a.explain else {})})
+    else:
+        if a.explain:
+            for r in rows_all:
+                extra = f"  (also: {', '.join(r['all'][1:])})" if len(r["all"]) > 1 else ""
+                print(f"{r['corpus']}:{r['path']} -> {r['collection'] or '(no collection)'}{extra}")
+        for f in allf:
+            print(f"{f.severity}: {f.corpus}:{f.path}:{f.line}: {f.rule}: {f.message}")
+        print(f"{errors} error(s), {len(allf) - errors} warning(s)")
+    return 1 if errors else 0
+
+
+def _matches(fm, k, v):
+    x = fm.get(k)
+    if isinstance(x, list):
+        return v in [str(i) for i in x]
+    return x is not None and str(x) == v
+
+
+def cmd_list(ctx: Context, a):
+    where = []
+    for w in a.where or []:
+        if "=" not in w:
+            raise ConfigError(f"--where wants key=value, got '{w}'")
+        where.append(tuple(w.split("=", 1)))
+    fields = [f for f in (a.fields or "").split(",") if f]
+    out = []
+    for c in ctx.select(a.corpus):
+        db = ix.open_fresh(ctx, c)
+        rows = ix.listing(db)
+        db.close()
+        for path, title, fmj, col in rows:
+            if a.collection and col != a.collection:
+                continue
+            fm = json.loads(fmj)
+            if all(_matches(fm, k, v) for k, v in where):
+                out.append({"corpus": c.name, "path": path, "title": title, "collection": col,
+                            **{f: fm.get(f) for f in fields}})
+    if a.json:
+        _emit(out)
+        return 0
+    for e in out:
+        extra = "".join(f" | {f}={e[f]}" for f in fields if e[f] is not None)
+        print(f"{e['corpus']}:{e['path']} | {e['title']}{extra}")
+    return 0
+
+
+def cmd_corpora(ctx: Context, a):
+    info = []
+    for c in ctx.corpora.values():
+        st = ix.status(ctx, c)
+        cfg = c.cfg
+        info.append({"name": c.name, "path": str(c.root), "remote": c.remote, "shared": cfg.shared,
+                     "write": c.name == ctx.write,
+                     "collections": [{"name": k.name, "path": k.paths, "weight": k.weight,
+                                      "search": k.search} for k in cfg.collections], **st})
+    if a.json:
+        _emit({"profile": ctx.profile, "write": ctx.write, "corpora": info})
+        return 0
+    print(f"profile: {ctx.profile}   write: {ctx.write or '(none)'}")
+    for i in info:
+        flags = ", ".join(x for x in ("shared" if i["shared"] else "", "write" if i["write"] else "") if x)
+        print(f"- {i['name']}  {i['path']}" + (f"  [{flags}]" if flags else ""))
+        if i["remote"]:
+            print(f"    remote: {i['remote']}")
+        for k in i["collections"]:
+            print(f"    collection {k['name']}: {', '.join(k['path'])}"
+                  + ("" if k["search"] else "  (not in default search)"))
+        if i["updated"] is None:
+            print("    index: not built yet")
+        else:
+            when = datetime.datetime.fromtimestamp(i["updated"]).strftime("%Y-%m-%d %H:%M")
+            print(f"    index: {i['indexed']} files, updated {when}, {i['stale']} stale")
+    return 0
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="divan", description="Search and write markdown knowledge-base repos.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    cm = _common()
+
+    p = sub.add_parser("find", parents=[cm], help="ranked full-text search, grouped per corpus")
+    p.add_argument("query", nargs="+")
+    p.add_argument("--corpus", action="append", help="limit to a corpus (repeatable)")
+    p.add_argument("--collection")
+    p.add_argument("--all", action="store_true", help="include collections with search = false")
+    p.add_argument("-n", type=int, default=8, help="hits per corpus (default 8)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--rebuild", action="store_true", help="drop and rebuild the index")
+    p.set_defaults(fn=cmd_find)
+
+    p = sub.add_parser("new", parents=[cm], help="create an entry from a collection template")
+    p.add_argument("--corpus")
+    p.add_argument("--collection")
+    p.add_argument("--title", required=True)
+    p.add_argument("--dir", help="subfolder inside the collection folder")
+    p.set_defaults(fn=cmd_new)
+
+    p = sub.add_parser("land", parents=[cm], help="commit exactly these files, pull --rebase, push")
+    p.add_argument("files", nargs="+")
+    p.add_argument("-m", required=True, help="commit message")
+    p.set_defaults(fn=cmd_land)
+
+    p = sub.add_parser("check", parents=[cm], help="frontmatter, required fields, leak rules")
+    p.add_argument("files", nargs="*")
+    p.add_argument("--corpus", action="append")
+    p.add_argument("--explain", action="store_true", help="show which collection each file resolved to")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_check)
+
+    p = sub.add_parser("list", parents=[cm], help="list entries with frontmatter fields")
+    p.add_argument("--corpus", action="append")
+    p.add_argument("--collection")
+    p.add_argument("--where", action="append", metavar="KEY=VALUE")
+    p.add_argument("--fields", help="comma-separated frontmatter fields to show")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_list)
+
+    p = sub.add_parser("corpora", parents=[cm], help="show the active profile and its corpora")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_corpora)
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    try:
+        ctx = load_context(a.profile, a.path)
+        return a.fn(ctx, a)
+    except ConfigError as e:
+        print(f"divan: {e}", file=sys.stderr)
+        return 2

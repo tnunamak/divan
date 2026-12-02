@@ -1,0 +1,14 @@
+# Copy to .github/workflows/divan-check.yml in a corpus repo.
+name: divan check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      # Replace the URL with wherever the divan tool repo is hosted.
+      - run: uv tool install git+https://github.com/OWNER/divan
+      - run: divan check --path .
