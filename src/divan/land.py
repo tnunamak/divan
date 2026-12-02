@@ -71,18 +71,23 @@ def default_branch(top: Path, remote: str) -> str:
                       "set `branch` for this corpus in your config")
 
 
-def destination(top: Path, branch: str | None = None) -> tuple[str, str]:
-    """(remote, branch) a landing is pushed to. The branch is the corpus config's `branch`,
-    else the remote's default branch; the local branch's upstream setting never picks it."""
+def push_remote(top: Path) -> str:
+    """The remote a landing goes to: origin, else the only remote. No network."""
     remotes = git(top, "remote").stdout.split()
     remote = "origin" if "origin" in remotes else (remotes[0] if len(remotes) == 1 else "")
     if remote not in remotes:
         raise ConfigError("cannot tell which remote to push to; name it origin")
+    return remote
+
+
+def destination_branch(top: Path, remote: str, branch: str | None = None) -> str:
+    """The branch a landing is pushed to: the corpus config's `branch`, else the remote's
+    default branch (this contacts the remote). The local upstream setting never picks it."""
     if branch:
         if not BRANCH_OK.fullmatch(branch):
             raise ConfigError(f"invalid `branch` '{branch}' in the corpus config")
-        return remote, branch
-    return remote, default_branch(top, remote)
+        return branch
+    return default_branch(top, remote)
 
 
 def fetch_tip(top: Path, remote: str, branch: str) -> str:
@@ -194,10 +199,11 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             continue
         if branch == "HEAD":
             raise ConfigError(f"{c.name}: detached HEAD; check out a branch first")
-        remote, dbranch = destination(top, c.branch)
-        one_destination(top, remote)
+        remote = push_remote(top)
+        one_destination(top, remote)           # both URL checks come before any contact with the remote
         if c.remote:
             matches_configured(top, remote, c.remote)
+        dbranch = destination_branch(top, remote, c.branch)
         last, base = "", None
         for attempt in range(retries + 1):
             tip = fetch_tip(top, remote, dbranch)

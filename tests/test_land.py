@@ -118,3 +118,20 @@ def test_land_refuses_when_the_default_branch_cannot_be_read(world):
     r = _land_n(world)
     assert r.returncode != 0 and "set `branch`" in r.stderr
     assert g(bare, "log", "--format=%s", "main").split("\n")[0] == "init"
+
+
+def test_a_mismatched_remote_is_refused_before_the_remote_is_contacted(world):
+    setup_repo(world, world.tmp)
+    _set_remote(world, "https://github.com/acme/corpus.git")
+    real = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    fake = world.tmp / "fakebin"
+    fake.mkdir()
+    log = world.tmp / "gitcalls"
+    (fake / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
+    (fake / "git").chmod(0o755)
+    write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
+    r = world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team",
+                  env_extra={"PATH": f"{fake}:/usr/bin:/bin"})
+    assert r.returncode != 0 and "configured" in r.stderr
+    calls = log.read_text()
+    assert calls and not any(w in calls for w in ("ls-remote", " fetch", " push"))
