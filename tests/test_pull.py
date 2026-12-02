@@ -188,3 +188,44 @@ def test_unattended_git_cannot_prompt_or_open_a_password_dialog(tmp_path, monkey
     assert "BatchMode=yes" in e["GIT_SSH_COMMAND"]
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i mykey")
     assert pull.net_env(tmp_path)["GIT_SSH_COMMAND"] == "ssh -i mykey"   # the user's own command is kept
+
+
+def test_a_staged_draft_is_never_replaced(world):
+    """HEAD has A, you staged B, the file on disk is C, and C is the incoming version: B must survive."""
+    setup_repo(world, world.tmp)
+    incoming = "---\ntitle: Team retry guide\nstatus: final\n---\nC\n"
+    teammate(world, {"notes/retry.md": incoming})
+    write(world.team / "notes" / "retry.md", "staged draft B\n")
+    g(world.team, "add", "notes/retry.md")
+    staged = g(world.team, "ls-files", "-s", "notes/retry.md")
+    write(world.team / "notes" / "retry.md", incoming)
+    res = pull_team(world)[1]
+    assert res[0]["status"] == "skipped" and "notes/retry.md" in res[0]["message"]
+    assert g(world.team, "ls-files", "-s", "notes/retry.md") == staged
+    assert g(world.team, "show", ":notes/retry.md") == "staged draft B\n"
+
+
+def test_a_refused_fast_forward_puts_the_index_back(world):
+    setup_repo(world, world.tmp)
+    write(world.team / "notes" / "mine.md", NOTE)
+    assert world.run("land", str(world.team / "notes" / "mine.md"), "-m", "mine", "--profile", "team").returncode == 0
+    teammate(world, {"x/y.md": "nested\n"})
+    write(world.team / "x", "an untracked file where the update needs a folder\n")
+    r, res = pull_team(world)
+    assert r.returncode == 1 and res[0]["status"] == "failed" and "fast-forward refused" in res[0]["message"]
+    assert "notes/mine.md" not in g(world.team, "ls-files")   # the landed note is untracked again
+    assert (world.team / "notes" / "mine.md").read_text() == NOTE
+    assert (world.team / "x").read_text().startswith("an untracked file")
+
+
+def test_a_failed_start_does_not_hold_back_the_next_one(world, monkeypatch):
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    ctx = load_context("team", None)
+
+    def broken(*_a, **_kw):
+        raise OSError("no fork")
+    monkeypatch.setattr(pull.subprocess, "Popen", broken)
+    assert pull.maybe_start(ctx, enabled=True, now=1_000_000) is False
+    started = []
+    monkeypatch.setattr(pull.subprocess, "Popen", lambda args, **kw: started.append(args))
+    assert pull.maybe_start(ctx, enabled=True, now=1_000_000 + 5) is True and started

@@ -96,34 +96,63 @@ def _plan(top: Path, head: str, tip: str) -> tuple[list[str], list[tuple[str, tu
     blocking, adopt = [], []
     for rel in sorted(dirty):
         theirs = entry_at(top, tip, rel)
-        if _worktree_entry(top, rel) == theirs:
+        # Adopt only if the file on disk already holds the incoming version and nothing else is
+        # staged for it: the index has HEAD's version, or already the incoming one.
+        if _worktree_entry(top, rel) == theirs and index_entry(top, rel) in (entry_at(top, head, rel), theirs):
             adopt.append((rel, theirs))
         else:
             blocking.append(rel)
     return blocking, adopt
 
 
+def index_entry(top: Path, rel: str) -> tuple[str, str] | None | bool:
+    """(mode, blob id) staged for `rel`, None if not in the index, False if it is in conflict."""
+    out = [x for x in git(top, "ls-files", "-s", "-z", "--", rel).stdout.split("\0") if x]
+    if not out:
+        return None
+    meta, _ = out[0].split("\t", 1)
+    mode, sha, stage = meta.split()
+    return False if len(out) > 1 or stage != "0" else (mode, sha)
+
+
+def _set_index(top: Path, entries: dict[str, tuple[str, str] | None]) -> None:
+    for rel, entry in entries.items():
+        if entry is None:
+            git(top, "update-index", "--force-remove", "--", rel)
+        else:
+            git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}")
+
+
+def _recorded(c: Corpus, r: Result) -> Result:
+    record(c, r)
+    return r
+
+
 def pull_corpus(c: Corpus) -> Result:
+    """Pull one corpus and record the result (a pull that finds another one running records nothing)."""
     def res(status, msg):
         return Result(c.name, status, msg)
     r = git(c.root, "rev-parse", "--show-toplevel", "--absolute-git-dir", check=False)
     if r.returncode != 0:
-        return res("local", "not a git clone")
+        return _recorded(c, res("local", "not a git clone"))
     top, gitdir = (Path(x) for x in r.stdout.splitlines()[:2])
     if not git(top, "remote").stdout.split():
-        return res("local", "no remote")
+        return _recorded(c, res("local", "no remote"))
     try:
         lockf = open(gitdir / "divan-pull.lock", "a")
     except OSError as e:
-        return res("failed", f"cannot open the pull lock: {e}")
+        return _recorded(c, res("failed", f"cannot open the pull lock: {e}"))
     try:
         try:
             fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return res("busy", "another pull is running")
-        return _pull_locked(c, top, gitdir, res)
-    except (ConfigError, subprocess.SubprocessError, OSError) as e:
-        return res("failed", str(e))
+        try:
+            r = _pull_locked(c, top, gitdir, res)
+        except (ConfigError, subprocess.SubprocessError, OSError) as e:
+            r = res("failed", str(e))
+        record(c, r)   # under the lock, so an older pull cannot overwrite a newer result
+        return r
     finally:
         lockf.close()
 
@@ -171,16 +200,19 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
         shown = ", ".join(blocking[:3]) + (f" and {len(blocking) - 3} more" if len(blocking) > 3 else "")
         return res("skipped", f"local changes to {shown} differ from the incoming version; "
                               "commit, land or discard them, then run divan pull")
-    for rel, entry in adopt:   # these files already hold the incoming bytes (a landed note)
-        if entry is None:
-            git(top, "update-index", "--force-remove", "--", rel)
-        else:
-            git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}")
     n = git(top, "rev-list", "--count", f"{head}..{tip}").stdout.strip()
+    # Your git commands are not serialized with ours: re-check right before touching the index.
+    if (git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() != head
+            or git(top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != branch):
+        return res("skipped", "the branch moved during the pull; it will be retried")
+    before = {rel: index_entry(top, rel) for rel, _ in adopt}
+    _set_index(top, dict(adopt))   # these files already hold the incoming bytes (a landed note)
     # No global or system config (no filter or smudge a corpus could select) and no hooks; see join.checkout_env.
     m = subprocess.run([*GIT, "-C", str(top), "merge", "--ff-only", "--no-autostash", "--no-stat", "-q", tip],
                        capture_output=True, env=checkout_env(os.environ))
     if m.returncode != 0:
+        if git(top, "rev-parse", "HEAD").stdout.strip() == head:   # put the index back as it was
+            _set_index(top, {rel: e for rel, e in before.items() if e is not False})
         raise ConfigError("fast-forward refused: " + m.stderr.decode("utf-8", "replace").strip())
     return res("updated", f"pulled {n} commit{'s' if n != '1' else ''}")
 
@@ -243,10 +275,7 @@ def problems(ctx: Context) -> list[str]:
 def pull(ctx: Context, names: list[str] | None = None) -> list[Result]:
     results = []
     for c in ctx.select(names):
-        r = pull_corpus(c)
-        if r.status != "busy":   # the pull holding the lock records its own result
-            record(c, r)
-        results.append(r)
+        results.append(pull_corpus(c))
     return results
 
 
@@ -258,22 +287,24 @@ def maybe_start(ctx: Context, enabled: bool, now: float | None = None) -> bool:
     if fd is None:
         return False
     now = now or time.time()
+    stamp = None
     try:
-        try:
-            if now - os.stat("last-start", dir_fd=fd, follow_symlinks=False).st_mtime < PULL_EVERY:
-                return False
-        except FileNotFoundError:
-            pass
-        os.close(privdir.create_file(fd, "last-start", excl=False))
-        os.utime("last-start", (now, now), dir_fd=fd, follow_symlinks=False)
+        # The stamp's lock makes check-spawn-stamp one step: a second hook starting now sees it held.
+        stamp = privdir.create_file(fd, "last-start", excl=False)
+        fcntl.flock(stamp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        st = os.fstat(stamp)
+        if st.st_size and now - st.st_mtime < PULL_EVERY:   # an empty stamp was never confirmed
+            return False
+        args = [sys.executable, "-m", "divan", "pull", "--quiet", "--profile", ctx.profile]
+        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        os.ftruncate(stamp, 0)
+        os.write(stamp, b"started\n")   # only after a successful spawn
+        os.utime(stamp, (now, now))
+        return True
     except OSError:
         return False
     finally:
+        if stamp is not None:
+            os.close(stamp)
         os.close(fd)
-    args = [sys.executable, "-m", "divan", "pull", "--quiet", "--profile", ctx.profile]
-    try:
-        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, close_fds=True)
-    except OSError:
-        return False
-    return True
