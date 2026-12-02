@@ -42,7 +42,8 @@ FIND = {"claude": dict(tool_name="Bash", tool_input={"command": "divan find x"},
 def test_defaults_are_the_strong_ones():
     v = settings.values()
     assert v == {"enabled": True, "session_note": True, "search_first": "deny-once", "capture_reminder": True,
-                 "compact_reminder": True, "stop_gate": "block-once", "gate_headless": False, "note_extra": ""}
+                 "compact_reminder": True, "stop_gate": "block-once", "gate_headless": False, "note_extra": "",
+                 "auto_pull": True}
 
 
 def test_enabled_false_silences_every_event(box):

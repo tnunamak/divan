@@ -23,8 +23,11 @@ happened.
 
 **Defended.** Content that comes from outside you: corpora and clones (repo hooks, git filters,
 `.gitattributes`, `divan.toml` values, note text); agent hook payloads; other local users; a git
-remote that differs from the one the corpus config names; and races between divan's own processes
-(hooks, config edits, `land` retries).
+remote that differs from the one the corpus config names (`land` will not push to it and `pull` will not
+fetch from it); and races between divan's own processes (hooks, config edits, `land` retries, overlapping
+pulls). A pull only fast-forwards, never overwrites a file whose local bytes differ from the incoming
+ones, and checks out with repo hooks off and without global or system git config, so a corpus cannot
+select a filter defined there.
 
 **Not defended.** A process running as the same user. It can already edit `~/.config`,
 `~/.local/state`, `.git/config` and your shell startup files, and divan cannot protect you from

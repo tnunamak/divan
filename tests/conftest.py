@@ -14,6 +14,12 @@ def write(p: Path, text: str):
     p.write_text(text, encoding="utf-8")
 
 
+@pytest.fixture(autouse=True)
+def private_state(tmp_path, monkeypatch):
+    """No test reads or writes the real XDG state dir (hook markers, pull records)."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+
+
 @pytest.fixture
 def world(tmp_path):
     priv, team = tmp_path / "private", tmp_path / "team"

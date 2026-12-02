@@ -61,11 +61,23 @@ Flags: `--status` (show what is installed), `--json` (print the plan, change not
 
 The plugin brings the skill and five hooks (four in Antigravity, which has no pre-compaction event). The hooks call `divan hook <agent> <event>` and do nothing if `divan` is not on PATH:
 
-- Session start: a short reminder to search first, save after, and the corpora you can see (`divan guide <corpus>` before writing).
+- Session start: a short reminder to search first, save after, and the corpora you can see (`divan guide <corpus>` before writing). It also starts a background `divan pull` (see Staying up to date) and names any corpus the last pull could not update.
 - The first web search of a session is turned back once with "run `divan find` first"; every later call is allowed.
 - After web research, a one-time reminder to save. If research happened and nothing was landed, the agent is asked once, before compaction and before stopping, to save it with `divan new` + `divan land` or say why nothing is durable.
 
 Codex's built-in web search does not run hooks, so for Codex the check happens when the agent stops, not before the search. Antigravity's hooks can deny a tool call or keep the agent going at stop, but cannot add a note after a tool call, so it gets no after-research reminder.
+
+### Staying up to date
+
+Search reads your local clone, so divan keeps it current. At session start (and on `divan find`), if the last pull started more than an hour ago, divan starts `divan pull` in a detached background process and does not wait for it. Teammates' notes and anything a bot pushes show up within the hour without anyone running git.
+
+A pull only fast-forwards, and only when nothing of yours can be lost:
+
+- the clone is on the branch `land` publishes to, with no merge or rebase in progress, and its remote is the corpus's configured `remote`;
+- your branch has no commits the remote lacks (if it has, the clones have diverged and the pull leaves it to you);
+- every file the update changes is unchanged locally, or already holds exactly the incoming bytes. A note you landed is like that (land pushes it without committing it locally, which makes a plain `git pull` refuse); divan stages it and the fast-forward goes through.
+
+Otherwise it changes nothing and records why, for example "local changes to notes/x.md differ from the incoming version". The next session note names that corpus, and `divan corpora` shows the last result and when the clone was last up to date. Run `divan pull` to retry and see the reason. Git runs unattended: no terminal prompt or password dialog, ssh in batch mode, each network call limited to 60 s, and the checkout runs no git hooks and no filters from your global git config. Turn it off with `divan agent set auto_pull off`.
 
 ### Customise or turn off
 
@@ -87,6 +99,7 @@ divan agent setup --remove              # undo what setup added (a marketplace y
 | `compact_reminder` | `true`, `false` | Before compaction, remind to save unsaved research. |
 | `stop_gate` | `"block-once"`, `"remind"`, `"off"` | Unsaved research at stop: block once, only show a note, or do nothing. |
 | `gate_headless` | `true`, `false` (default) | Also apply the stop gate in headless runs such as `claude -p` or an Agent SDK program, where the last message is a result a parent reads. Off by default; the other checks still run there. |
+| `auto_pull` | `true`, `false` | Update corpus clones from their remotes in the background, at most hourly (see Staying up to date). |
 | `note_extra` | text or a file path | Appended to the session note, so a team or person can add their own rule. A relative path is read from the config's folder; at most 800 characters are used. |
 
 To see exactly what an agent sends the hooks, set `DIVAN_HOOK_LOG=<dir>`: each call's raw stdin and output is saved there. **These files contain raw prompts and tool input, which can include secrets.** divan makes the folder `0700` and each file `0600`, writes nothing else there, and logs nothing if the folder already exists and is a symlink, is not yours, or has any group or other permission bits. Turn it on only while you capture, then delete the folder.
@@ -155,16 +168,17 @@ Undeclared files belong to no collection and stay searchable. Indexing skips onl
 
 - `divan find QUERY [--corpus C] [--collection X] [--all] [-n 8] [--json]` ranked search (SQLite FTS5, Porter stemming; title/tags/body weight 6/4/1). Results are grouped per corpus, never blended. Files one folder deep outrank deeper ones (x0.6), times the collection weight.
 - `divan new --title T [--corpus C] [--collection X] [--dir SUB] [--var key=value]` create an entry; refuses to overwrite; prints the path.
-- `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ, or when they differ from the corpus's `remote` in your config (on github.com, gitlab.com, bitbucket.org and codeberg.org the ssh and https forms of a repository match; on any other host the two addresses must be the same text apart from host case, a trailing slash, and an explicit default port (`notes` and `notes.git` differ there; on the four hosts `.git` is ignored), so `git@h:repo` and `ssh://git@h/repo` differ). It pushes to the corpus's `branch` if you set one, otherwise to the remote's default branch (read with `git ls-remote --symref`); your local upstream setting never picks the branch, and if the default branch cannot be read, land stops and asks you to set `branch`. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
+- `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ, or when they differ from the corpus's `remote` in your config (on github.com, gitlab.com, bitbucket.org and codeberg.org the ssh and https forms of a repository match; on any other host the two addresses must be the same text apart from host case, a trailing slash, and an explicit default port (`notes` and `notes.git` differ there; on the four hosts `.git` is ignored), so `git@h:repo` and `ssh://git@h/repo` differ). It pushes to the corpus's `branch` if you set one, otherwise to the remote's default branch (read with `git ls-remote --symref`); your local upstream setting never picks the branch, and if the default branch cannot be read, land stops and asks you to set `branch`. It never touches your working files or local branch; the next `divan pull` (automatic, see Staying up to date) brings the local branch level, including the note you landed. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
 - `divan list [--topics] [--corpus C] [--collection X] [--where key=value] [--since 7d] [--fields a,b] [--json]` replaces hand-kept index files. `--topics` prints one line per top-level folder (entries, top 3 tags, else title words) in place of a hand-made root `INDEX.md`; divan never requires `INDEX.md`. `--since 7d|2w|3m` keeps entries dated that recently (frontmatter `date`, `updated` or `created`, else file mtime).
+- `divan pull [--corpus C] [--json] [--quiet]` update each corpus clone from its remote by fast-forward only (see Staying up to date). Exits 1 if a pull failed.
 - `divan join URL [--path P] [--name N] [--author A]` clone a knowledge-base repo and register it (see Set up your agent).
 - `divan agent setup [--status] [--json] [--client C] [-y] [--remove]` install the plugin into Claude Code, Codex and Antigravity through their own CLIs.
 - `divan agent config [--json]` and `divan agent set KEY VALUE` show and change the hook settings (see Customise or turn off).
 - `divan guide [CORPUS]` print the corpus guide (how to write to it): `[corpus] guide = "..."` in its `divan.toml`, else `AGENTS.md`, `CLAUDE.md`, `README.md`. `divan new` ends with a line pointing at it.
 - `divan hook AGENT EVENT` the hook entry point the plugin calls; reads JSON on stdin.
 - `divan skill` prints the agent skill (SKILL.md) for installing into an agent harness.
-- `divan corpora` the active profile, corpora, collections and index freshness.
+- `divan corpora` the active profile, corpora, collections, index freshness and the last pull's result.
 
 Frontmatter is parsed as YAML with 1.2-style booleans (`no` stays a string).
 

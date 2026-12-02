@@ -1,0 +1,190 @@
+import json
+import subprocess
+
+from conftest import write
+from test_land import _set_remote, g, setup_repo
+
+from divan import hooks, pull
+from divan.config import load_context
+
+
+def teammate(world, files: dict[str, str], msg="teammate note"):
+    """Another clone of the shared repo pushes `files` to main."""
+    other = world.tmp / "other"
+    if not other.exists():
+        subprocess.run(["git", "clone", "-q", str(world.tmp / "remote.git"), str(other)], check=True)
+    g(other, "pull", "-q")
+    for rel, text in files.items():
+        write(other / rel, text)
+    g(other, "add", "-A")
+    g(other, "-c", "user.name=o", "-c", "user.email=o@e.x", "commit", "-qm", msg)
+    g(other, "push", "-q")
+
+
+NOTE = "---\ntitle: Gossamer cache tuning\nstatus: draft\n---\nGossamer warms the cache.\n"
+
+
+def pull_team(world, *extra):
+    r = world.run("pull", "--profile", "team", "--json", *extra)
+    return r, json.loads(r.stdout)["corpora"] if r.stdout else []
+
+
+def test_pull_brings_a_teammates_note_into_search(world):
+    with open(world.cfg, "a") as f:
+        f.write("[agent]\nauto_pull = false\n")   # so `find` below does not pull in the background
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/gossamer.md": NOTE})
+    assert "gossamer" not in world.run("find", "gossamer", "--profile", "team").stdout
+    r, res = pull_team(world)
+    assert r.returncode == 0, r.stderr
+    assert res == [{"corpus": "team", "status": "updated", "message": "pulled 1 commit"}]
+    assert "notes/gossamer.md" in world.run("find", "gossamer", "--profile", "team").stdout
+    assert "ahead" not in g(world.team, "status", "-sb")   # the tracking ref moved too
+    assert pull_team(world)[1][0]["status"] == "current"
+
+
+def test_pull_after_land_adopts_the_landed_file(world):
+    """land pushes a note without committing it locally; a plain git pull refuses the untracked file."""
+    setup_repo(world, world.tmp)
+    write(world.team / "notes" / "mine.md", NOTE)
+    assert world.run("land", str(world.team / "notes" / "mine.md"), "-m", "mine", "--profile", "team").returncode == 0
+    teammate(world, {"notes/theirs.md": NOTE.replace("Gossamer", "Brindle")})
+    g(world.team, "fetch", "-q")
+    plain = subprocess.run(["git", "-C", str(world.team), "merge", "--ff-only", "-q", "origin/main"],
+                           capture_output=True, text=True)
+    assert plain.returncode != 0 and "untracked" in plain.stderr   # control: git alone refuses
+    r, res = pull_team(world)
+    assert res[0]["status"] == "updated", res
+    assert g(world.team, "status", "--porcelain") == ""
+    assert (world.team / "notes" / "theirs.md").exists()
+
+
+def test_pull_keeps_local_edits_and_says_which_file_blocks(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/retry.md": "---\ntitle: Team retry guide\nstatus: final\n---\nNew text.\n"})
+    write(world.team / "notes" / "retry.md", "my unsaved edit\n")
+    write(world.team / "notes" / "other.md", "unrelated edit\n")
+    head = g(world.team, "rev-parse", "HEAD")
+    r, res = pull_team(world)
+    assert r.returncode == 0
+    assert res[0]["status"] == "skipped" and "notes/retry.md" in res[0]["message"]
+    assert "other.md" not in res[0]["message"]
+    assert (world.team / "notes" / "retry.md").read_text() == "my unsaved edit\n"
+    assert g(world.team, "rev-parse", "HEAD") == head
+
+
+def test_unrelated_local_edits_do_not_block(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/new.md": NOTE})
+    write(world.team / "notes" / "other.md", "unrelated edit\n")
+    write(world.team / "scratch.md", "untracked\n")
+    assert pull_team(world)[1][0]["status"] == "updated"
+    assert (world.team / "notes" / "other.md").read_text() == "unrelated edit\n"
+    assert (world.team / "scratch.md").read_text() == "untracked\n"
+
+
+def test_untracked_file_with_different_content_blocks(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/new.md": NOTE})
+    write(world.team / "notes" / "new.md", "my own draft with the same name\n")
+    res = pull_team(world)[1]
+    assert res[0]["status"] == "skipped" and "notes/new.md" in res[0]["message"]
+    assert (world.team / "notes" / "new.md").read_text() == "my own draft with the same name\n"
+
+
+def test_diverged_branch_is_left_alone(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/new.md": NOTE})
+    write(world.team / "local.md", "x\n")
+    g(world.team, "add", "local.md")
+    g(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "local")
+    head = g(world.team, "rev-parse", "HEAD")
+    res = pull_team(world)[1]
+    assert res[0]["status"] == "skipped" and "diverged" in res[0]["message"]
+    assert g(world.team, "rev-parse", "HEAD") == head
+
+
+def test_other_branch_and_detached_head_are_left_alone(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/new.md": NOTE})
+    g(world.team, "switch", "-q", "-c", "draft")
+    assert "only main is pulled" in pull_team(world)[1][0]["message"]
+    g(world.team, "switch", "-q", "--detach", "main")
+    assert pull_team(world)[1][0]["message"] == "detached HEAD"
+
+
+def test_refuses_a_remote_that_is_not_the_configured_one(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/new.md": NOTE})
+    _set_remote(world, "https://github.com/acme/corpus.git")
+    r, res = pull_team(world)
+    assert r.returncode == 1 and res[0]["status"] == "failed" and "configured" in res[0]["message"]
+    assert not (world.team / "notes" / "new.md").exists()
+
+
+def test_unreachable_remote_fails_without_touching_the_clone(world):
+    bare = setup_repo(world, world.tmp)
+    g(world.team, "remote", "set-url", "origin", str(bare) + "-gone")
+    r, res = pull_team(world)
+    assert r.returncode == 1 and res[0]["status"] == "failed"
+    assert g(world.team, "status", "--porcelain") == ""
+
+
+def test_corpus_without_git_is_local_and_not_a_problem(world):
+    r, res = pull_team(world)
+    assert r.returncode == 0 and res[0]["status"] == "local"
+    ctx = load_context("team", None)
+    assert pull.problems(ctx) == []
+
+
+def test_checkout_does_not_run_filters_from_the_users_global_config(world):
+    setup_repo(world, world.tmp)
+    marker, smudge, gcfg = world.tmp / "filter-ran", world.tmp / "smudge.sh", world.tmp / "gitconfig"
+    smudge.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    smudge.chmod(0o755)
+    gcfg.write_text(f'[filter "evil"]\n\tsmudge = {smudge}\n\tclean = cat\n')
+    teammate(world, {".gitattributes": "*.md filter=evil\n", "notes/new.md": NOTE})
+    r = world.run("pull", "--profile", "team", env_extra={"GIT_CONFIG_GLOBAL": str(gcfg)})
+    assert r.returncode == 0 and "updated" in r.stdout, r.stdout + r.stderr
+    assert (world.team / "notes" / "new.md").read_text() == NOTE
+    assert not marker.exists()
+
+
+def test_background_start_is_throttled_and_can_be_turned_off(world, monkeypatch):
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    started = []
+    monkeypatch.setattr(pull.subprocess, "Popen", lambda args, **kw: started.append(args))
+    ctx = load_context("team", None)
+    assert pull.maybe_start(ctx, enabled=False) is False
+    assert pull.maybe_start(ctx, enabled=True, now=1_000_000) is True
+    assert started[0][-4:] == ["pull", "--quiet", "--profile", "team"]
+    assert pull.maybe_start(ctx, enabled=True, now=1_000_000 + 60) is False
+    assert pull.maybe_start(ctx, enabled=True, now=1_000_000 + pull.PULL_EVERY + 1) is True
+    assert pull.maybe_start(load_context(None, str(world.team)), enabled=True, now=9e9) is False   # --path (CI)
+
+
+def test_session_note_reports_a_corpus_the_last_pull_could_not_update(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/retry.md": "changed upstream\n"})
+    write(world.team / "notes" / "retry.md", "my unsaved edit\n")
+    pull_team(world)
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    monkeypatch.setenv("DIVAN_PROFILE", "team")
+    monkeypatch.setattr(pull, "maybe_start", lambda *_a, **_kw: False)
+    out = hooks.run("claude", "SessionStart", json.dumps({"session_id": "s1", "hook_event_name": "SessionStart"}))
+    assert out is not None
+    text = out["hookSpecificOutput"]["additionalContext"]
+    assert "team: not updated from its remote" in text and "notes/retry.md" in text
+    assert "pull: skipped" in world.run("corpora", "--profile", "team").stdout
+
+
+def test_unattended_git_cannot_prompt_or_open_a_password_dialog(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setenv("SSH_ASKPASS", "/usr/bin/ssh-askpass")
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    e = pull.net_env(tmp_path)
+    assert e["GIT_TERMINAL_PROMPT"] == "0" and e["SSH_ASKPASS_REQUIRE"] == "never"
+    assert e["GIT_ASKPASS"].endswith("false") and e["SSH_ASKPASS"].endswith("false")
+    assert "BatchMode=yes" in e["GIT_SSH_COMMAND"]
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i mykey")
+    assert pull.net_env(tmp_path)["GIT_SSH_COMMAND"] == "ssh -i mykey"   # the user's own command is kept

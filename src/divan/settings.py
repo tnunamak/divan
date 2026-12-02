@@ -22,6 +22,7 @@ SPEC = {  # key: (default, allowed, what it does)
                   "unsaved research at stop: block once, only show a note, or do nothing"),
     "gate_headless": (False, "bool", "also block Stop in headless runs such as `claude -p`"),
     "note_extra": ("", "text", "text, or a file path whose text is appended to the session note"),
+    "auto_pull": (True, "bool", "update corpus clones from their remotes in the background, at most hourly"),
 }
 TRUE = {"true", "on", "yes", "1"}
 FALSE = {"false", "off", "no", "0"}

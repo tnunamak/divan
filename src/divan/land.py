@@ -66,8 +66,12 @@ BRANCH_OK = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
 def default_branch(top: Path, remote: str) -> str:
     """The branch the remote's HEAD points at, read from the remote itself. `remote` is the
     validated URL (see one_destination), not a remote name."""
-    r = git(top, "ls-remote", "--symref", "--", remote, "HEAD", check=False)
-    for line in r.stdout.splitlines():
+    return head_branch(git(top, "ls-remote", "--symref", "--", remote, "HEAD", check=False).stdout, remote)
+
+
+def head_branch(ls_remote_out: str, remote: str) -> str:
+    """The branch in `git ls-remote --symref <url> HEAD` output."""
+    for line in ls_remote_out.splitlines():
         if line.startswith("ref:"):
             ref = line.split()[1]
             if ref.startswith("refs/heads/") and BRANCH_OK.fullmatch(ref[len("refs/heads/"):]):
@@ -260,8 +264,7 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
                      f"{cand}:refs/heads/{dbranch}", check=False)
             if ps.returncode == 0:
                 log(f"{c.name}: landed {cand} on {remote}/{dbranch}. Your local files were not touched; "
-                    "run git pull to bring the local branch up to date (if git pull complains that a "
-                    "landed new file is untracked, run git add on it first: its content already matches)")
+                    "divan pull (or the next automatic pull) brings the local branch up to date")
                 shas.append(cand)
                 break
             last = ps.stderr.strip()
