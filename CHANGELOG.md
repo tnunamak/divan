@@ -12,6 +12,8 @@ All notable changes to divan are recorded here. The format follows
 
 ### Fixed
 
+- The hook deadline now stays armed through the last byte of output (and the log writes), and exits 0 at once if a blocked write overruns it.
+- `DIVAN_HOOK_LOG` folders are created `0700` and files `0600`; a folder others can write to is not used.
 - Release: tests and build run on one checkout; the publish job verifies the tested files' digests and that the tag still names the tested commit, with no repo code in it; the Homebrew job renders from the tested commit and sdist digest and loads the tap key only after rendering. Tags must be exactly `vX.Y.Z`.
 - `install.sh` runs everything inside `main()`, so a truncated download does nothing, and saves the uv installer to a temporary file instead of piping it into a shell.
 - Every hook run has a hard 3 s deadline (no output, exit 0), covering a stdin that never closes and slow transcript reads.

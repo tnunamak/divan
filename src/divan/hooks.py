@@ -400,26 +400,59 @@ def main(agent: str, event: str) -> int:
         # Antigravity's contract wants a JSON object on every call; PreToolUse needs a decision.
         out = {"decision": "allow"} if event == "PreToolUse" else {}
     text = json.dumps(out) if out is not None else ""
-    try:
-        signal.setitimer(signal.ITIMER_REAL, 0)  # finished in time; stop the clock before writing
-    except (ValueError, OSError, AttributeError):
-        pass
+    # The deadline stays armed through every write and the final flush; if it fires, _expire exits 0 at once.
     _log(agent, event, raw, text)
     if text:
         sys.stdout.write(text)
+    try:
+        sys.stdout.flush()
+    except Exception:
+        pass
+    _disarm()
     return 0
 
 
+def _disarm() -> None:
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except (ValueError, OSError, AttributeError):
+        pass
+
+
+def _private_log_dir(d: str) -> Path | None:
+    """The log folder, created 0700 if we make it; None (log nothing) if it exists but others
+    could write to it or it is not ours."""
+    base = Path(d)
+    if base.is_symlink():
+        return None
+    if base.exists():
+        st = base.stat()
+        if not base.is_dir() or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return None
+        return base
+    base.parent.mkdir(parents=True, exist_ok=True)
+    os.mkdir(base, 0o700)
+    return base
+
+
+def _write_private(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
 def _log(agent: str, event: str, raw: str, out: str) -> None:
-    """DIVAN_HOOK_LOG=<dir>: keep each call's raw stdin and output, for capturing real payloads."""
+    """DIVAN_HOOK_LOG=<dir>: keep each call's raw stdin and output, for capturing real payloads.
+    These files hold raw prompts and tool input: the folder is 0700 and each file 0600."""
     d = os.environ.get("DIVAN_HOOK_LOG")
     if not d:
         return
     try:
-        base = Path(d)
-        base.mkdir(parents=True, exist_ok=True)
+        base = _private_log_dir(d)
+        if base is None:
+            return
         stem = f"{time.time_ns()}-{os.getpid()}-{agent}-{event}"
-        (base / f"{stem}.stdin").write_text(raw)
-        (base / f"{stem}.stdout").write_text(out)
+        _write_private(base / f"{stem}.stdin", raw)
+        _write_private(base / f"{stem}.stdout", out)
     except OSError:
         pass

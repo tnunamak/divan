@@ -344,3 +344,39 @@ def test_concurrent_processes_setting_different_flags_all_survive(state):
     assert all(p.wait() == 0 for p in ps)
     s = hooks.State("claude", "cc")
     assert s.get("found") and s.get("researched") and s.get("landed")
+
+
+def test_output_that_blocks_on_a_full_pipe_is_cut_off_at_the_deadline(state):
+    code = ("from divan import hooks;"
+            "hooks.run=lambda *a, **k: {'x': 'a' * 400000};"
+            "hooks.main('claude', 'Stop')")
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                         env=_hook_env(state))      # nobody reads stdout: the pipe fills and the write blocks
+    try:
+        t0 = time.monotonic()
+        p.wait(timeout=6)
+        assert time.monotonic() - t0 < 4 and p.returncode == 0
+    finally:
+        p.kill()
+        p.stdout.close()
+
+
+def test_hook_log_is_private(state):
+    logdir = state / "hl"
+    env = _hook_env(state, DIVAN_HOOK_LOG=str(logdir))
+    subprocess.run([sys.executable, "-m", "divan", "hook", "claude", "PreToolUse"],
+                   input=payload("PreToolUse", sid="pv", **web("claude")), text=True, env=env, capture_output=True)
+    assert (logdir.stat().st_mode & 0o777) == 0o700
+    files = list(logdir.iterdir())
+    assert files and all((f.stat().st_mode & 0o777) == 0o600 for f in files)
+    assert {f.suffix for f in files} == {".stdin", ".stdout"}      # nothing else is written there
+
+
+def test_hook_log_refuses_a_group_or_world_writable_folder(state):
+    logdir = state / "open"
+    logdir.mkdir()
+    logdir.chmod(0o777)
+    subprocess.run([sys.executable, "-m", "divan", "hook", "claude", "PreToolUse"],
+                   input=payload("PreToolUse", sid="pw", **web("claude")), text=True,
+                   env=_hook_env(state, DIVAN_HOOK_LOG=str(logdir)), capture_output=True)
+    assert list(logdir.iterdir()) == []
