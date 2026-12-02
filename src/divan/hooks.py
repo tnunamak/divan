@@ -25,6 +25,9 @@ from . import settings
 
 AGENTS = ("claude", "codex", "antigravity")
 PRUNE_AFTER = 14 * 86400
+MAX_STDIN = 1 << 20            # a hook payload past this gets no decision
+MAX_TRANSCRIPT_SCAN = 4 << 20  # bytes read from the end of a transcript
+SCAN_BUDGET = 1.0              # seconds; hook timeouts are several times this
 WEB_TOOLS = {
     "claude": {"websearch", "webfetch"},
     "codex": {"websearch", "webfetch", "web_search", "web_fetch"},
@@ -74,6 +77,27 @@ class State:
             os.replace(tmp, self.path)
         except OSError:
             pass
+
+
+    def claim(self, k) -> bool:
+        """Win the one-time right to act on `k` for this session. Atomic across
+        concurrent hook processes (O_CREAT|O_EXCL) and durable. False when we
+        cannot be sure we won (no session id, unwritable state dir, lost race):
+        callers then stay silent and allow."""
+        if not self.path:
+            return False
+        marker = self.path.with_name(f"{self.path.stem}.{k}.once")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except OSError:
+            return False
+        self.d[k] = True
+        return True
+
+    def done(self, k) -> bool:
+        """True if `k` was already claimed (by this or another process)."""
+        return bool(self.path and self.path.with_name(f"{self.path.stem}.{k}.once").exists())
 
 
 def prune(now: float | None = None) -> None:
@@ -165,14 +189,31 @@ def parse(agent: str, d: dict) -> Event:
 
 
 def native_web_search(ev: Event) -> bool:
-    """Codex's hosted web search skips hooks; it shows only in the rollout file."""
+    """Codex's hosted web search skips hooks; it shows only in the rollout file.
+    Scan from the end, bounded in bytes and time; any doubt means "no"."""
     if not ev.transcript:
         return False
+    needle = b'"web_search_call"'
+    chunk = 1 << 18
+    deadline = time.monotonic() + SCAN_BUDGET
     try:
         with open(ev.transcript, "rb") as f:
-            return b'"web_search_call"' in f.read()
-    except OSError:
+            pos = f.seek(0, os.SEEK_END)
+            floor = max(0, pos - MAX_TRANSCRIPT_SCAN)
+            tail = b""
+            while pos > floor:
+                if time.monotonic() > deadline:
+                    return False
+                start = max(floor, pos - chunk)
+                f.seek(start)
+                buf = f.read(pos - start) + tail
+                if needle in buf:
+                    return True
+                tail = buf[:len(needle) - 1]
+                pos = start
+    except (OSError, ValueError):
         return False
+    return False
 
 
 # ---- output, per agent -----------------------------------------------------
@@ -238,9 +279,10 @@ def session_start(ev, st, cfg):
 
 def pre_tool_use(ev, st, cfg):
     mode = cfg["search_first"]
-    if mode == "off" or not ev.web or st.get("found") or st.get("denied"):
+    if mode == "off" or ev.subagent or not ev.web or st.get("found") or st.done("denied"):
         return None
-    st.set("denied")
+    if not st.claim("denied"):
+        return None
     if mode == "remind":
         return out_remind_tool(ev.agent, "Reminder: run `divan find \"<topic>\"` before web research, "
                                "so you do not redo what the knowledge base already holds. "
@@ -253,8 +295,7 @@ def pre_tool_use(ev, st, cfg):
 def post_tool_use(ev, st, cfg):
     if ev.web:
         st.set("researched")
-        if cfg["capture_reminder"] and not st.get("reminded"):
-            st.set("reminded")
+        if cfg["capture_reminder"] and not st.done("reminded") and st.claim("reminded"):
             return out_context(ev.agent, "PostToolUse",
                                "You did web research. Before finishing, save durable findings with "
                                "`divan new` + `divan land` (run `divan guide <corpus>` first). "
@@ -278,13 +319,14 @@ def pre_compact(ev, st, cfg):
 
 def stop(ev, st, cfg):
     mode = cfg["stop_gate"]
-    if mode == "off" or ev.continuing or ev.subagent or st.get("blocked"):
+    if mode == "off" or ev.continuing or ev.subagent or st.done("blocked"):
         return None
     if ev.agent == "codex" and not st.get("researched") and native_web_search(ev):
         st.set("researched")
     if not (st.get("researched") and not st.get("landed")):
         return None
-    st.set("blocked")
+    if not st.claim("blocked"):
+        return None
     if mode == "remind":
         return out_note_to_user(ev.agent, "divan: you did research this session and nothing was landed. "
                                 "Save durable findings with `divan new` + `divan land`. " + off_line("stop_gate"))
@@ -318,13 +360,32 @@ def run(agent: str, event: str, raw: str, env=os.environ) -> dict | None:
 
 def main(agent: str, event: str) -> int:
     try:
-        raw = sys.stdin.read()
+        data = sys.stdin.buffer.read(MAX_STDIN + 1)
     except Exception:
-        raw = ""
-    out = run(agent, event, raw)
+        data = b""
+    too_big = len(data) > MAX_STDIN
+    raw = data.decode("utf-8", "replace")
+    out = None if too_big else run(agent, event, raw)
     if out is None and agent == "antigravity":
         # Antigravity's contract wants a JSON object on every call; PreToolUse needs a decision.
         out = {"decision": "allow"} if event == "PreToolUse" else {}
-    if out is not None:
-        sys.stdout.write(json.dumps(out))
+    text = json.dumps(out) if out is not None else ""
+    _log(agent, event, raw, text)
+    if text:
+        sys.stdout.write(text)
     return 0
+
+
+def _log(agent: str, event: str, raw: str, out: str) -> None:
+    """DIVAN_HOOK_LOG=<dir>: keep each call's raw stdin and output, for capturing real payloads."""
+    d = os.environ.get("DIVAN_HOOK_LOG")
+    if not d:
+        return
+    try:
+        base = Path(d)
+        base.mkdir(parents=True, exist_ok=True)
+        stem = f"{time.time_ns()}-{os.getpid()}-{agent}-{event}"
+        (base / f"{stem}.stdin").write_text(raw)
+        (base / f"{stem}.stdout").write_text(out)
+    except OSError:
+        pass

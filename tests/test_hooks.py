@@ -162,7 +162,7 @@ def test_garbage_input_is_silent():
 def test_unsafe_session_id_stays_inside_state_dir(state):
     go("claude", "PostToolUse", sid="../../evil", **web("claude"))
     files = list((state / "state" / "divan" / "hooks").iterdir())
-    assert len(files) == 1 and files[0].parent.name == "hooks"
+    assert files and all(f.parent.name == "hooks" for f in files)
 
 
 def test_prune_removes_old_state(state):
@@ -184,3 +184,109 @@ def test_cli_contract(agent, state):
     r = subprocess.run([sys.executable, "-m", "divan", "hook", agent, "Stop"], env=env,
                        input="garbage", capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout == ""
+
+
+# ---- review fixes: once means once, bounded reads, subagents, hook log ------
+
+def _denied(out):
+    return bool(out) and (out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny")
+
+
+def test_deny_once_stays_silent_when_state_dir_is_read_only(state):
+    d = state / "state" / "divan" / "hooks"
+    d.mkdir(parents=True)
+    d.chmod(0o500)
+    try:
+        if os.access(d, os.W_OK):
+            pytest.skip("cannot make a directory read-only here (running as root?)")
+        for _ in range(3):
+            assert go("claude", "PreToolUse", **web("claude")) is None
+    finally:
+        d.chmod(0o700)
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_no_session_id_means_no_deny_and_no_block(agent):
+    assert hooks.run(agent, "PreToolUse", json.dumps(dict(web(agent), hook_event_name="PreToolUse"))) is None
+    # a Stop that would block (research happened) also stays silent without an id
+    assert hooks.run(agent, "Stop", json.dumps({"hook_event_name": "Stop"})) is None
+
+
+def test_concurrent_pretooluse_exactly_one_denies(state):
+    code = ("import sys,json;from divan import hooks;"
+            "o=hooks.run('claude','PreToolUse',sys.stdin.read());print(json.dumps(o))")
+    env = dict(os.environ, XDG_STATE_HOME=str(state / "state"), DIVAN_CONFIG=str(state / "cfg" / "c.toml"))
+    pl = payload("PreToolUse", sid="race", **web("claude"))
+    ps = [subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           text=True, env=env) for _ in range(8)]
+    outs = [p.communicate(pl)[0].strip() for p in ps]
+    assert sum(o != "null" for o in outs) == 1
+
+
+def test_concurrent_stop_exactly_one_blocks(state):
+    go("claude", "PostToolUse", sid="r2", **web("claude"))
+    code = ("import sys,json;from divan import hooks;"
+            "o=hooks.run('claude','Stop',sys.stdin.read());print(json.dumps(o))")
+    env = dict(os.environ, XDG_STATE_HOME=str(state / "state"), DIVAN_CONFIG=str(state / "cfg" / "c.toml"))
+    pl = payload("Stop", sid="r2")
+    ps = [subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           text=True, env=env) for _ in range(8)]
+    outs = [p.communicate(pl)[0].strip() for p in ps]
+    assert sum(o != "null" for o in outs) == 1
+
+
+def test_subagent_web_call_is_not_denied():
+    assert go("claude", "PreToolUse", agent_id="a1", **web("claude")) is None
+    assert _denied(go("claude", "PreToolUse", **web("claude")))
+
+
+def test_antigravity_subagent_is_not_denied():
+    p = json.dumps({"conversationId": "c1", "parentConversationId": "p", "toolCall": {"name": "search_web", "args": {}}})
+    assert hooks.run("antigravity", "PreToolUse", p) is None
+
+
+def test_large_codex_transcript_is_scanned_from_the_end(state):
+    t = state / "rollout.jsonl"
+    with open(t, "wb") as f:
+        f.write(b'{"type":"web_search_call"}\n')           # at the start: beyond the byte cap
+        f.write(b"x" * (hooks.MAX_TRANSCRIPT_SCAN + 1000) + b"\n")
+    ev = hooks.Event("codex", "s", "", "", True, str(t), False, False)
+    assert hooks.native_web_search(ev) is False            # bounded: gives up, no decision
+    with open(t, "ab") as f:
+        f.write(b'{"type":"web_search_call"}\n')
+    assert hooks.native_web_search(ev) is True              # found near the end
+
+
+def test_transcript_match_across_chunk_boundary(state, monkeypatch):
+    t = state / "r.jsonl"
+    body = b"y" * 50 + b'"web_search_call"' + b"z" * ((1 << 18) - 12)  # first chunk starts inside the needle
+    t.write_bytes(body)
+    assert hooks.native_web_search(hooks.Event("codex", "s", "", "", True, str(t), False, False))
+
+
+def test_transcript_scan_respects_time_budget(state, monkeypatch):
+    t = state / "r.jsonl"
+    t.write_bytes(b"x" * (3 << 20))
+    monkeypatch.setattr(hooks, "SCAN_BUDGET", -1.0)
+    assert hooks.native_web_search(hooks.Event("codex", "s", "", "", True, str(t), False, False)) is False
+
+
+def test_oversized_stdin_gets_no_decision(state):
+    big = json.dumps(dict(session_id="big", tool_name="WebSearch", pad="x" * (hooks.MAX_STDIN + 10)))
+    env = dict(os.environ, XDG_STATE_HOME=str(state / "state"), DIVAN_CONFIG=str(state / "cfg" / "c.toml"))
+    r = subprocess.run([sys.executable, "-m", "divan", "hook", "claude", "PreToolUse"], input=big,
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and r.stdout == ""
+
+
+def test_hook_log_records_raw_stdin_and_output(state):
+    logdir = state / "hooklog"
+    env = dict(os.environ, XDG_STATE_HOME=str(state / "state"), DIVAN_CONFIG=str(state / "cfg" / "c.toml"),
+               DIVAN_HOOK_LOG=str(logdir))
+    pl = payload("PreToolUse", sid="lg", **web("claude"))
+    r = subprocess.run([sys.executable, "-m", "divan", "hook", "claude", "PreToolUse"], input=pl,
+                       capture_output=True, text=True, env=env)
+    ins = list(logdir.glob("*.stdin"))
+    outs = list(logdir.glob("*.stdout"))
+    assert len(ins) == 1 and ins[0].read_text() == pl
+    assert outs[0].read_text() == r.stdout and "deny" in r.stdout
