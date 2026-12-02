@@ -9,7 +9,7 @@ All notable changes to divan are recorded here. The format follows
 
 ### Fixed
 
-- `divan agent set` and `divan join` edit a symlinked config (for example one managed by stow from a dotfiles repo) at its target, so the link stays in place.
+- `divan agent set` and `divan join` edit a symlinked config (for example one managed by stow from a dotfiles repo) at its target, so the link stays in place. A dangling or looping link is refused instead of creating a config where it points.
 
 ## 0.2.0 - 2026-12-02
 

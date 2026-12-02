@@ -324,3 +324,19 @@ def test_set_keeps_a_symlinked_config_linked(box, tmp_path):
     assert link.is_symlink() and link.resolve() == real.resolve()
     assert 'stop_gate = "remind"' in real.read_text()
     assert not list(box.glob("config.toml.*")), "no lock or temp file beside the link"
+
+
+@pytest.mark.parametrize("kind", ["dangling", "loop"])
+def test_set_refuses_a_broken_config_link(box, tmp_path, kind):
+    link = box / "config.toml"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    missing = tmp_path / "gone" / "config.toml"
+    if kind == "dangling":
+        link.symlink_to(missing)
+    else:
+        link.symlink_to(link)
+    with pytest.raises(ConfigError):
+        settings.set_value("stop_gate", "remind")
+    assert not missing.parent.exists(), "no target tree created"
+    assert not list(box.glob("config.toml.*")) and not list(tmp_path.glob("gone*")), "no sidecar created"

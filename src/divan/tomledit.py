@@ -53,13 +53,29 @@ def set_key(text: str, table: str, key: str, literal: str) -> str:
     return "".join(lines)
 
 
+def resolve_config(path: Path) -> Path:
+    """The file to lock and edit for `path`. A symlink (e.g. a config stowed from a dotfiles
+    repo) resolves to its target, which must exist: a dangling or looping link is refused
+    rather than creating a config wherever it points. A missing plain path is fine."""
+    path = Path(path)
+    if not path.is_symlink():
+        return path
+    try:
+        target = Path(os.path.realpath(path, strict=True))
+    except (OSError, RuntimeError) as e:
+        raise ConfigError(f"{path} is a symlink to a missing or looping target; fix or remove the link") from e
+    if not target.is_file():
+        raise ConfigError(f"{path} links to {target}, which is not a file; fix or remove the link")
+    return target
+
+
 @contextlib.contextmanager
 def locked(path: Path, timeout: float | None = None):
     """Hold an exclusive lock on a sidecar file while a config is read, edited and
     written, so two divan processes cannot both edit the same original text.
     With `timeout` (seconds), give up with a ConfigError instead of waiting forever.
     A symlinked config (e.g. managed by stow) is locked and edited at its target."""
-    path = Path(os.path.realpath(path))
+    path = resolve_config(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + ".lock"), "a") as lk:
         if timeout is None:
@@ -85,7 +101,7 @@ def write_checked(path: Path, old: str, new: str, expected: dict) -> None:
     """Write `new` only if it parses to exactly `expected` and the file still holds
     `old` (the text the edit was computed from); atomic replace. Call inside `locked`.
     A symlink is followed, so the link itself survives the edit."""
-    path = Path(os.path.realpath(path))
+    path = resolve_config(path)
     current = path.read_text(encoding="utf-8") if path.is_file() else ""
     if current != old:
         raise ConfigError(f"{path} changed while it was being edited; nothing was written, try again")
