@@ -163,6 +163,16 @@ def clone_env(env, allow_local: bool) -> dict:
     return e
 
 
+def checkout_env(env) -> dict:
+    """Environment for the checkout: no global or system git config at all, so no filter,
+    smudge or hook defined there can run on files a corpus chooses."""
+    e = dict(env)
+    e["GIT_CONFIG_NOSYSTEM"] = "1"
+    e["GIT_CONFIG_GLOBAL"] = os.devnull
+    e.pop("GIT_CONFIG_COUNT", None)
+    return e
+
+
 def clone_flags(allow_local: bool) -> list[str]:
     flags = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
              "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"]
@@ -188,10 +198,15 @@ def join(url: str, path: str | None, name: str | None, author: str | None, env=o
         raise ConfigError(f"{dest} exists and is not empty; pass --path")
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        r = _git(*clone_flags(allow_local), "clone", "--template=", "--", url, str(dest),
+        r = _git(*clone_flags(allow_local), "clone", "--no-checkout", "--template=", "--", url, str(dest),
                  env=clone_env(env, allow_local))
         if r.returncode != 0:
             raise ConfigError(f"git clone failed: {r.stderr.strip()}")
+        # The clone used your git config (credential helpers). The checkout does not: a corpus's
+        # .gitattributes could otherwise select a filter your global config defines.
+        r = _git("-c", "core.hooksPath=/dev/null", "reset", "-q", "--hard", cwd=dest, env=checkout_env(env))
+        if r.returncode != 0:
+            raise ConfigError(f"git checkout failed: {r.stderr.strip()}")
         print(f"cloned {url} to {dest}")
     done = register(cfg, name, dest, url, author)
     print(f"{name}: " + ("; ".join(done) if done else "already set up") + f"  (config: {cfg})")
