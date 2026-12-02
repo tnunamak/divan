@@ -23,8 +23,12 @@ The one-line pipe works too (`curl -fsSL https://raw.githubusercontent.com/tnuna
 Homebrew:
 
 ```
+brew tap tnunamak/divan
+brew trust --formula tnunamak/divan/divan
 brew install tnunamak/divan/divan
 ```
+
+Homebrew asks you to trust a formula from a third-party tap before it installs it; the `brew trust` line does that for this one formula only.
 
 ## Quick start (one repo, no config)
 
