@@ -322,3 +322,25 @@ def test_slow_transcript_read_is_cut_off_at_the_deadline(state):
                        text=True, env=_hook_env(state), timeout=10)
     assert time.monotonic() - t0 < 5
     assert r.returncode == 0 and r.stdout == ""
+
+
+def test_interleaved_callbacks_do_not_lose_each_others_flags(state):
+    # two processes load state, then each sets a different flag: both must survive
+    a = hooks.State("claude", "il")
+    b = hooks.State("claude", "il")
+    a.get("found"), b.get("found")      # both have "read" the (empty) state
+    a.set("found")
+    b.set("researched")
+    c = hooks.State("claude", "il")
+    assert c.get("found") and c.get("researched") and not c.get("landed")
+    b.set("landed")
+    assert hooks.State("claude", "il").get("found")
+
+
+def test_concurrent_processes_setting_different_flags_all_survive(state):
+    code = "import sys;from divan import hooks;hooks.State('claude','cc').set(sys.argv[1])"
+    env = _hook_env(state)
+    ps = [subprocess.Popen([sys.executable, "-c", code, k], env=env) for k in ("found", "researched", "landed")]
+    assert all(p.wait() == 0 for p in ps)
+    s = hooks.State("claude", "cc")
+    assert s.get("found") and s.get("researched") and s.get("landed")

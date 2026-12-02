@@ -56,50 +56,48 @@ def state_dir() -> Path:
 
 
 class State:
-    def __init__(self, agent: str, sid: str):
-        self.path = state_dir() / f"{agent}-{sid}.json" if sid else None
-        self.d = {}
-        if self.path and self.path.exists():
-            try:
-                self.d = json.loads(self.path.read_text())
-            except (OSError, ValueError):
-                self.d = {}
+    """Per-session flags, one marker file each (`<agent>-<sid>.<flag>.once`). Setting a flag
+    only creates its own file, so concurrent hook processes cannot erase each other's flags."""
 
-    def get(self, k):
-        return bool(self.d.get(k))
+    def __init__(self, agent: str, sid: str):
+        self.path = state_dir() / f"{agent}-{sid}.json" if sid else None  # names the session; never written
+        self.d = {}
+
+    def _marker(self, k):
+        return self.path.with_name(f"{self.path.stem}.{k}.once")
+
+    def get(self, k) -> bool:
+        if self.d.get(k):
+            return True
+        try:
+            return bool(self.path and self._marker(k).exists())
+        except OSError:
+            return False
+
+    done = get
+
+    def _create(self, k, excl: bool) -> bool:
+        flags = os.O_CREAT | os.O_WRONLY | (os.O_EXCL if excl else 0)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(self._marker(k), flags, 0o600))
+            return True
+        except OSError:
+            return False
 
     def set(self, k):
-        self.d[k] = True
-        if not self.path:
-            return
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(self.d))
-            os.replace(tmp, self.path)
-        except OSError:
-            pass
-
+        self.d[k] = True  # still true for this process if the folder is unwritable
+        if self.path:
+            self._create(k, excl=False)
 
     def claim(self, k) -> bool:
-        """Win the one-time right to act on `k` for this session. Atomic across
-        concurrent hook processes (O_CREAT|O_EXCL) and durable. False when we
-        cannot be sure we won (no session id, unwritable state dir, lost race):
-        callers then stay silent and allow."""
-        if not self.path:
-            return False
-        marker = self.path.with_name(f"{self.path.stem}.{k}.once")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        except OSError:
+        """Win the one-time right to act on `k` for this session. Atomic across concurrent
+        hook processes (O_CREAT|O_EXCL) and durable. False when we cannot be sure we won
+        (no session id, unwritable state dir, lost race): callers then stay silent and allow."""
+        if not self.path or not self._create(k, excl=True):
             return False
         self.d[k] = True
         return True
-
-    def done(self, k) -> bool:
-        """True if `k` was already claimed (by this or another process)."""
-        return bool(self.path and self.path.with_name(f"{self.path.stem}.{k}.once").exists())
 
 
 def prune(now: float | None = None) -> None:
