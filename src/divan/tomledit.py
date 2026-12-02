@@ -1,4 +1,6 @@
 """Text-level TOML edits that keep the rest of the file exactly as it was."""
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -50,8 +52,25 @@ def set_key(text: str, table: str, key: str, literal: str) -> str:
     return "".join(lines)
 
 
+@contextlib.contextmanager
+def locked(path: Path):
+    """Hold an exclusive lock on a sidecar file while a config is read, edited and
+    written, so two divan processes cannot both edit the same original text."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
 def write_checked(path: Path, old: str, new: str, expected: dict) -> None:
-    """Write `new` only if it parses to exactly `expected`; atomic replace."""
+    """Write `new` only if it parses to exactly `expected` and the file still holds
+    `old` (the text the edit was computed from); atomic replace. Call inside `locked`."""
+    current = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if current != old:
+        raise ConfigError(f"{path} changed while it was being edited; nothing was written, try again")
     try:
         after = tomllib.loads(new)
     except tomllib.TOMLDecodeError as e:

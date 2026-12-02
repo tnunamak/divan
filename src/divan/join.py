@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 from .config import DEFAULT_CONFIG, ConfigError
-from .tomledit import q as _q, set_key, table_span as _table_span, write_checked
+from .tomledit import q as _q, set_key, table_span as _table_span, write_checked, locked
 
 DEFAULT_HOME = "~/divan"
 
@@ -82,6 +82,11 @@ def _add_to_default_profile(text: str, name: str) -> str:
 
 def register(cfg: Path, name: str, path: Path, remote: str, author: str | None) -> list[str]:
     """Add the corpus (and default-profile entry, author) to the config; returns what changed."""
+    with locked(cfg):
+        return _register_locked(cfg, name, path, remote, author)
+
+
+def _register_locked(cfg: Path, name: str, path: Path, remote: str, author: str | None) -> list[str]:
     text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
     try:
         before = tomllib.loads(text)

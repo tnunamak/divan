@@ -238,3 +238,35 @@ def test_set_via_cli(box):
     r = subprocess.run([sys.executable, "-m", "divan", "agent", "set", "stop_gate", "bad"], env=env,
                        capture_output=True, text=True)
     assert r.returncode == 2 and "block-once" in r.stderr
+
+
+def test_write_checked_refuses_when_file_changed_since_it_was_read(tmp_path):
+    from divan.config import ConfigError
+    from divan.tomledit import locked, set_key, write_checked
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[agent]\nenabled = true\n")
+    original = cfg.read_text()
+    a = set_key(original, "agent", "stop_gate", '"off"')
+    b = set_key(original, "agent", "search_first", '"off"')
+    with locked(cfg):
+        write_checked(cfg, original, a, {"agent": {"enabled": True, "stop_gate": "off"}})
+        with pytest.raises(ConfigError, match="changed while"):
+            write_checked(cfg, original, b, {"agent": {"enabled": True, "search_first": "off"}})
+    assert "stop_gate" in cfg.read_text() and "search_first" not in cfg.read_text()
+
+
+def test_racing_processes_all_keep_their_edits(tmp_path):
+    import os, subprocess, sys
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("# mine\n[agent]\nenabled = true\n")
+    env = dict(os.environ, DIVAN_CONFIG=str(cfg))
+    sets = [("stop_gate", "off"), ("search_first", "remind"), ("capture_reminder", "off"),
+            ("compact_reminder", "off"), ("session_note", "off"), ("note_extra", "hello")]
+    ps = [subprocess.Popen([sys.executable, "-m", "divan", "agent", "set", k, v], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) for k, v in sets]
+    assert all(p.wait() == 0 for p in ps)
+    got = tomllib.loads(cfg.read_text())["agent"]
+    assert {k: got[k] for k, _ in sets} == {"stop_gate": "off", "search_first": "remind",
+                                            "capture_reminder": False, "compact_reminder": False,
+                                            "session_note": False, "note_extra": "hello"}
+    assert cfg.read_text().startswith("# mine\n")

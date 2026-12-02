@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 
 from .config import DEFAULT_CONFIG, ConfigError
-from .tomledit import q, set_key, write_checked
+from .tomledit import locked, q, set_key, write_checked
 
 ONOFF = ("on", "off")
 SPEC = {  # key: (default, allowed, what it does)
@@ -103,6 +103,12 @@ def note_extra_text(value: str, env=os.environ) -> str:
 def set_value(key: str, raw: str, env=os.environ):
     value = parse_value(key, raw)
     cfg = config_path(env)
+    with locked(cfg):
+        _set_value_locked(cfg, key, value)
+    return value, cfg
+
+
+def _set_value_locked(cfg, key, value):
     text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
     try:
         before = tomllib.loads(text)
@@ -114,4 +120,3 @@ def set_value(key: str, raw: str, env=os.environ):
     new = set_key(text, "agent", key, literal)
     exp = {**before, "agent": {**before.get("agent", {}), key: value}}
     write_checked(cfg, text, new, exp)
-    return value, cfg
