@@ -118,13 +118,57 @@ def register(cfg: Path, name: str, path: Path, remote: str, author: str | None) 
     return done
 
 
-def _git(*args, cwd=None):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def _git(*args, cwd=None, env=None):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
 
 
-def join(url: str, path: str | None, name: str | None, author: str | None, env=os.environ) -> int:
-    if url.startswith("-"):
-        raise ConfigError("git URL must not start with '-'")
+_SCP = re.compile(r"^[\w.-]+@[\w][\w.-]*:(?!:)")
+
+
+def check_url(url: str, allow_local: bool = False) -> None:
+    """Only https and ssh, unless the person says --allow-local. Refused here,
+    before git runs: `ext::`, `file://`, other transports and bare paths can
+    execute commands or read local repositories."""
+    if url.startswith("-") or "\n" in url or "\0" in url:
+        raise ConfigError("git URL must not start with '-' or contain control characters")
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/]*)", url)
+    if m:
+        scheme, host = m.group(1).lower(), m.group(2).rsplit("@", 1)[-1]
+        if scheme in ("https", "ssh") and not host.startswith("-") and host:
+            return
+        if scheme == "file" and allow_local:
+            return
+        raise ConfigError(f"'{scheme}://' URLs are not allowed; use https or ssh"
+                          + (" (or --allow-local for file://)" if scheme == "file" else ""))
+    if _SCP.match(url):
+        return
+    if "::" in url.split("/", 1)[0]:
+        raise ConfigError("remote-helper URLs (transport::address) are not allowed")
+    if allow_local:
+        return
+    raise ConfigError("not an https or ssh git URL; local paths need --allow-local")
+
+
+def clone_env(env, allow_local: bool) -> dict:
+    """Environment and flags for a clone that cannot run hooks or use other transports."""
+    e = dict(env)
+    e["GIT_CONFIG_NOSYSTEM"] = "1"
+    e["GIT_ALLOW_PROTOCOL"] = "https:ssh" + (":file" if allow_local else "")
+    e["GIT_TERMINAL_PROMPT"] = "0"
+    return e
+
+
+def clone_flags(allow_local: bool) -> list[str]:
+    flags = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+             "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"]
+    if allow_local:
+        flags += ["-c", "protocol.file.allow=always"]
+    return flags
+
+
+def join(url: str, path: str | None, name: str | None, author: str | None, env=os.environ,
+         allow_local: bool = False) -> int:
+    check_url(url, allow_local)
     name = name or default_name(url)
     if not re.fullmatch(r"[\w.-]+", name):
         raise ConfigError(f"corpus name '{name}' may only use letters, digits, '.', '_' and '-'")
@@ -139,7 +183,8 @@ def join(url: str, path: str | None, name: str | None, author: str | None, env=o
         raise ConfigError(f"{dest} exists and is not empty; pass --path")
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        r = _git("clone", "--", url, str(dest))
+        r = _git(*clone_flags(allow_local), "clone", "--template=", "--", url, str(dest),
+                 env=clone_env(env, allow_local))
         if r.returncode != 0:
             raise ConfigError(f"git clone failed: {r.stderr.strip()}")
         print(f"cloned {url} to {dest}")

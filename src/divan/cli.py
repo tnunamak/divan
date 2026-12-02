@@ -282,7 +282,7 @@ def cmd_hook(ctx, a):
 
 def cmd_join(ctx, a):
     from .join import join
-    return join(a.url, a.path, a.name, a.author)
+    return join(a.url, a.path, a.name, a.author, allow_local=a.allow_local)
 
 
 def cmd_agent_setup(ctx, a):
@@ -372,6 +372,8 @@ def build_parser():
     p.add_argument("--path", help="where to clone it (default: ~/divan/<name>)")
     p.add_argument("--name", help="corpus name (default: the repo name)")
     p.add_argument("--author", help="set [vars] author, used by `divan new`, if not already set")
+    p.add_argument("--allow-local", action="store_true",
+                   help="also accept a local path or file:// URL (default: https and ssh only)")
     p.set_defaults(fn=cmd_join, needs_config=False)
 
     p = sub.add_parser("agent", help="set up your coding agents")
