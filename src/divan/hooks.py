@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sys
 import time
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ AGENTS = ("claude", "codex", "antigravity")
 PRUNE_AFTER = 14 * 86400
 MAX_STDIN = 1 << 20            # a hook payload past this gets no decision
 MAX_TRANSCRIPT_SCAN = 4 << 20  # bytes read from the end of a transcript
+DEADLINE = 3.0                 # hard wall-clock limit for a whole hook run (DIVAN_HOOK_DEADLINE overrides, for tests)
 SCAN_BUDGET = 1.0              # seconds; hook timeouts are several times this
 WEB_TOOLS = {
     "claude": {"websearch", "webfetch"},
@@ -374,7 +376,21 @@ def run(agent: str, event: str, raw: str, env=os.environ) -> dict | None:
         return None
 
 
+def _expire(*_):
+    os._exit(0)  # out of time: no output, no decision, exit 0
+
+
+def _arm_deadline() -> None:
+    try:
+        limit = float(os.environ.get("DIVAN_HOOK_DEADLINE") or DEADLINE)
+        signal.signal(signal.SIGALRM, _expire)
+        signal.setitimer(signal.ITIMER_REAL, limit)
+    except (ValueError, OSError, AttributeError):
+        pass
+
+
 def main(agent: str, event: str) -> int:
+    _arm_deadline()  # covers a stdin that never closes and any slow file read
     try:
         data = sys.stdin.buffer.read(MAX_STDIN + 1)
     except Exception:
@@ -386,6 +402,10 @@ def main(agent: str, event: str) -> int:
         # Antigravity's contract wants a JSON object on every call; PreToolUse needs a decision.
         out = {"decision": "allow"} if event == "PreToolUse" else {}
     text = json.dumps(out) if out is not None else ""
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0)  # finished in time; stop the clock before writing
+    except (ValueError, OSError, AttributeError):
+        pass
     _log(agent, event, raw, text)
     if text:
         sys.stdout.write(text)

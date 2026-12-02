@@ -290,3 +290,35 @@ def test_hook_log_records_raw_stdin_and_output(state):
     outs = list(logdir.glob("*.stdout"))
     assert len(ins) == 1 and ins[0].read_text() == pl
     assert outs[0].read_text() == r.stdout and "deny" in r.stdout
+
+
+def _hook_env(state, **extra):
+    return dict(os.environ, XDG_STATE_HOME=str(state / "state"), DIVAN_CONFIG=str(state / "cfg" / "c.toml"),
+                DIVAN_HOOK_DEADLINE="0.7", **extra)
+
+
+def test_stdin_that_never_closes_is_cut_off_at_the_deadline(state):
+    p = subprocess.Popen([sys.executable, "-m", "divan", "hook", "claude", "PreToolUse"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True, env=_hook_env(state))
+    try:
+        p.stdin.write('{"session_id": "x"')   # partial JSON, and the pipe stays open
+        p.stdin.flush()
+        t0 = time.monotonic()
+        out = p.stdout.read()
+        p.wait(timeout=5)
+        assert time.monotonic() - t0 < 4
+        assert p.returncode == 0 and out == ""
+    finally:
+        p.kill()
+
+
+def test_slow_transcript_read_is_cut_off_at_the_deadline(state):
+    fifo = state / "rollout.fifo"
+    os.mkfifo(fifo)   # open() blocks until a writer appears; none ever does
+    go("codex", "PostToolUse", sid="ft", tool_name="Bash", tool_input={"command": "ls"})
+    pl = payload("Stop", sid="ft", transcript_path=str(fifo))
+    t0 = time.monotonic()
+    r = subprocess.run([sys.executable, "-m", "divan", "hook", "codex", "Stop"], input=pl, capture_output=True,
+                       text=True, env=_hook_env(state), timeout=10)
+    assert time.monotonic() - t0 < 5
+    assert r.returncode == 0 and r.stdout == ""
