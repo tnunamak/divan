@@ -1,0 +1,25 @@
+class Divan < Formula
+  include Language::Python::Virtualenv
+
+  desc "Search and write markdown knowledge-base repos from one command"
+  homepage "https://github.com/tnunamak/divan"
+  url "@SDIST_URL@"
+  sha256 "@SDIST_SHA256@"
+  license "Apache-2.0"
+
+  depends_on "python@3.13"
+
+  resource "pyyaml" do
+    url "@PYYAML_URL@"
+    sha256 "@PYYAML_SHA256@"
+  end
+
+  def install
+    virtualenv_install_with_resources
+  end
+
+  test do
+    system bin/"divan", "--help"
+    assert_match "divan", shell_output("#{bin}/divan skill")
+  end
+end

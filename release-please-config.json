@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "versioning-strategy": "always-bump-minor",
+  "packages": {
+    ".": {
+      "release-type": "python",
+      "package-name": "divan-cli",
+      "bump-minor-pre-major": true,
+      "skip-changelog": true,
+      "extra-files": ["src/divan/__init__.py"]
+    }
+  }
+}
