@@ -9,8 +9,17 @@ All notable changes to divan are recorded here. The format follows
 
 - Indexing no longer hard-codes which file names to skip. By default divan skips only a corpus's own docs at its root (`README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`) and the files named as collection `template`s. Nested `README.md` files, `INDEX.md` and `INDEX-*.md` are indexed like any other file. A corpus adds exclusions with `[corpus] exclude = ["glob", ...]`.
 
+### Fixed
+
+- Hooks say "once" only once: a deny or block needs a durable per-session marker won atomically; with no session id, an unwritable state folder or a lost race the hook allows silently. Web search in a helper agent is no longer denied. Hook input is capped at 1 MB and the Codex rollout scan is bounded (tail, 4 MB, 1 s).
+- `divan join` accepts only https and ssh addresses unless `--allow-local` is given, and clones without system or global git hooks.
+- Concurrent config edits (`divan agent set`, `divan join`) take turns and refuse to overwrite a file that changed underneath them.
+- `divan agent setup --remove` removes only what setup added; a marketplace that was already there is left alone, and one left by a failed install is cleaned up.
+- `divan land` refuses to push when the push remote's URL differs from the corpus's configured `remote`.
+
 ### Added
 
+- `DIVAN_HOOK_LOG=<dir>` records every hook call's raw stdin and output (for capturing real payloads).
 - Plugin for Claude Code and Codex (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`): the skill plus five hooks. The skill now lives only at `skills/divan/SKILL.md`; `divan skill` prints the packaged symlink of it.
 - `divan hook <agent> <event>`: session-start reminder, a one-time deny of the first web search until `divan find` has run, a save reminder after web research, and a one-time block at stop (and a reminder before compaction) when research happened and nothing was landed. No network; per-session state under the XDG state dir, pruned after 14 days; always exits 0. Codex's built-in web search skips hooks, so for Codex it is detected at stop from the rollout file.
 - `divan agent setup` (`--status`, `--json`, `--client`, `-y`, `--remove`): installs the plugin through each agent's own CLI (Claude Code, Codex, Antigravity); never edits agent settings.

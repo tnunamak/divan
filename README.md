@@ -41,7 +41,7 @@ divan join https://github.com/<owner>/<knowledge-repo>   # 2. clone a knowledge 
 divan agent setup                                        # 3. install the plugin into Claude Code, Codex and Antigravity
 ```
 
-`divan join <git-url> [--path P] [--name N] [--author A]` clones the repo (to `~/divan/<name>` unless you pass `--path`), adds it to `~/.config/divan/config.toml` without reformatting your file, adds it to `[profiles.default]` if you have that profile, and sets `[vars] author` if you pass `--author` and have none. Running it again changes nothing. To start your own knowledge base, `git init` a folder and register it by hand (see Config).
+`divan join <git-url> [--path P] [--name N] [--author A]` clones the repo (to `~/divan/<name>` unless you pass `--path`), adds it to `~/.config/divan/config.toml` without reformatting your file, adds it to `[profiles.default]` if you have that profile, and sets `[vars] author` if you pass `--author` and have none. Only https and ssh addresses are accepted (`https://…`, `ssh://…`, `git@host:path`); a local path or `file://` address needs `--allow-local`, and the clone never runs git hooks from your system or global git config. Running it again changes nothing. To start your own knowledge base, `git init` a folder and register it by hand (see Config).
 
 `divan agent setup` finds Claude Code, Codex and Antigravity and runs each one's own plugin commands, which you can also run yourself:
 
@@ -69,7 +69,7 @@ Every behaviour can be changed without editing code. Settings live in an `[agent
 divan agent config                      # effective settings, and where each came from
 divan agent set search_first remind     # change one; the rest of your file is left as it is
 DIVAN_AGENT=off claude                  # turn every hook off for one process
-divan agent setup --remove              # full uninstall
+divan agent setup --remove              # undo what setup added (a marketplace you already had stays)
 ```
 
 | Setting | Values (default first) | What it does |

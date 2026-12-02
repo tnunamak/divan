@@ -31,18 +31,24 @@ happened.
   to unshared corpora, your denylist). A note can leak in ways it cannot see.
   Review shared content yourself.
 - `divan land` publishes exactly the files you name, built on the remote
-  branch, but it trusts the remote you configured. It builds its commit
+  branch. If the corpus config names a `remote`, it refuses to push to any
+  other URL; otherwise it trusts the remote git resolves. It builds its commit
   directly, so the repo's commit hooks do not run.
 - The plugin hooks (`divan hook`) run on every tool call of your agent. They
   read the hook JSON from stdin, write small per-session state files under
   `$XDG_STATE_HOME/divan` (pruned after 14 days), and make no network calls.
   They deny the first web search of a session once and block the first stop
   after unsaved research once; they never block twice and always exit 0, so a
-  bug in them cannot trap your agent. Each behaviour can be softened or turned
+  bug in them cannot trap your agent. When a hook cannot be sure it won the
+  "once" (no session id, unwritable state folder) it allows silently. Input is
+  capped at 1 MB. `DIVAN_HOOK_LOG=<dir>` (off by default) saves each call's raw
+  input and output there, so treat that folder as sensitive. Each behaviour can be softened or turned
   off in the `[agent]` config table, or all at once with `DIVAN_AGENT=off`. They do not read note content.
   `divan agent setup` only runs each agent's own plugin commands; it does not
   edit agent settings files. Codex requires you to trust new hooks before they
   run.
+- `divan join` takes only https and ssh git addresses (`--allow-local` opts in
+  to local paths), and clones with system and global git hooks disabled.
 - divan never sends note content over the network. Only `git` talks to remotes.
 
 ## Scope
