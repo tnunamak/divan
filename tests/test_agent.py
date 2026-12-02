@@ -321,3 +321,22 @@ def test_setup_makes_an_old_open_state_folder_private(box, tmp_path):
     r = box.run("-y")
     assert r.returncode == 0, r.stderr
     assert "Made" in r.stdout and (d.stat().st_mode & 0o777) == 0o700
+
+
+def test_setup_declined_leaves_the_state_folder_alone(box, tmp_path):
+    d = tmp_path / ".local" / "state" / "divan" / "hooks"
+    d.mkdir(parents=True)
+    d.chmod(0o775)
+    r = box.run()
+    assert r.returncode == 1 and (d.stat().st_mode & 0o777) == 0o775
+
+
+def test_setup_with_nothing_to_install_still_repairs_the_state_folder(box, tmp_path):
+    box.listing.write_text(json.dumps([{"id": "divan@divan", "name": "divan"}]))
+    (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)
+    d = tmp_path / ".local" / "state" / "divan" / "hooks"
+    d.mkdir(parents=True)
+    d.chmod(0o775)
+    r = box.run("-y")
+    assert r.stdout.count("already set up") == 3 and "Made" in r.stdout
+    assert (d.stat().st_mode & 0o777) == 0o700

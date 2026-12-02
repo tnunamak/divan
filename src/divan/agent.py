@@ -199,6 +199,13 @@ def _setup_lock(timeout: float):
         cm.__exit__(None, None, None)
 
 
+def _repair_state_dir() -> None:
+    from .hooks import state_dir_check
+    msg = state_dir_check(fix=True)
+    if msg:
+        print(msg)
+
+
 def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remove: bool) -> int:
     for n in client or []:
         if n not in CLIENTS:
@@ -222,11 +229,6 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
                 print("  " + CODEX_TRUST.replace("Codex keeps the divan hooks inactive until you approve them.",
                                                  "Unless you already did, Codex keeps the divan hooks inactive until you approve them.", 1))
         return 0
-    if not remove:
-        from .hooks import state_dir_check
-        msg = state_dir_check(fix=True)
-        if msg:
-            print(msg)
     todo = [x for x in p if x["action"] in ("install", "remove")]
     for x in p:
         if x["action"] == "skip":
@@ -237,6 +239,7 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
             print(f"{x['name']}: already {'removed' if remove else 'set up'}")
     if not todo:
         if not remove:
+            _repair_state_dir()
             print(f"Other agents: {FALLBACK}   (installs the skill only)")
         return 0
     print("This runs each agent's own plugin commands:")
@@ -253,6 +256,8 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
     # One exclusive lock for the whole run, from reading the ledger through every agent CLI call to
     # the last ledger write; a second concurrent run waits here. Plan again under the lock, since
     # the ledger and the agents may have changed while we waited or asked.
+    if not remove:
+        _repair_state_dir()
     timeout = float(os.environ.get("DIVAN_SETUP_LOCK_TIMEOUT") or LOCK_TIMEOUT)
     with _setup_lock(timeout):
         todo = [x for x in plan(remove, client) if x["action"] in ("install", "remove")]
