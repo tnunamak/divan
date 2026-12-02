@@ -130,7 +130,8 @@ def test_unreachable_remote_fails_without_touching_the_clone(world):
     assert g(world.team, "status", "--porcelain") == ""
 
 
-def test_corpus_without_git_is_local_and_not_a_problem(world):
+def test_corpus_without_git_is_local_and_not_a_problem(world, monkeypatch):
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
     r, res = pull_team(world)
     assert r.returncode == 0 and res[0]["status"] == "local"
     ctx = load_context("team", None)
