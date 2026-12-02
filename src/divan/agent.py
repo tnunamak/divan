@@ -3,6 +3,7 @@
 divan never writes an agent's settings files. It runs the agent's documented
 plugin commands (marketplace add, plugin install) and nothing else.
 """
+import contextlib
 import json
 import os
 import re
@@ -39,33 +40,44 @@ def read_owned() -> dict:
         return {}
 
 
-def _update_owned(change) -> bool:
-    """Read, change and write the ownership record under an exclusive lock on a sidecar file, so two
-    `divan agent setup` runs cannot overwrite each other. False if the record could not be written."""
+LOCK_TIMEOUT = 120.0  # seconds a second setup waits for the first (DIVAN_SETUP_LOCK_TIMEOUT overrides)
+
+
+def _write_locked(change) -> None:
+    p = owned_path()
+    d = read_owned()
+    if not change(d):
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    os.replace(tmp, p)
+
+
+def _update_owned(change, held: bool = False) -> bool:
+    """Read, change and write the ownership record. Unless the caller already holds the ledger lock
+    (`held`), take it for this update. False if the record could not be written."""
     try:
-        p = owned_path()
-        with locked(p):
-            d = read_owned()
-            if not change(d):
-                return True
-            tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(d, indent=1))
-            os.replace(tmp, p)
+        if held:
+            _write_locked(change)
+        else:
+            with locked(owned_path()):
+                _write_locked(change)
         return True
     except OSError:
         return False
 
 
-def mark_owned(client: str, kind: str) -> bool:
+def mark_owned(client: str, kind: str, held: bool = False) -> bool:
     def add(d):
         if kind in d.get(client, []):
             return False
         d[client] = [*d.get(client, []), kind]
         return True
-    return _update_owned(add)
+    return _update_owned(add, held)
 
 
-def unmark_owned(client: str, kind: str) -> bool:
+def unmark_owned(client: str, kind: str, held: bool = False) -> bool:
     def drop(d):
         if kind not in d.get(client, []):
             return False
@@ -73,7 +85,7 @@ def unmark_owned(client: str, kind: str) -> bool:
         if not d[client]:
             del d[client]
         return True
-    return _update_owned(drop)
+    return _update_owned(drop, held)
 
 
 class Client:
@@ -171,6 +183,22 @@ def _run(cmd: list[str], client: str) -> tuple[bool, bool]:
     return bool(ALREADY[client].search(text)), False
 
 
+@contextlib.contextmanager
+def _setup_lock(timeout: float):
+    """The run-wide ledger lock. If the state folder cannot be used at all, run without it: ledger
+    writes then warn (see setup) but the install still goes ahead. A timeout is an error."""
+    cm = locked(owned_path(), timeout=timeout)
+    try:
+        cm.__enter__()
+    except OSError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        cm.__exit__(None, None, None)
+
+
 def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remove: bool) -> int:
     for n in client or []:
         if n not in CLIENTS:
@@ -217,6 +245,16 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
         if input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing changed.")
             return 1
+    # One exclusive lock for the whole run, from reading the ledger through every agent CLI call to
+    # the last ledger write; a second concurrent run waits here. Plan again under the lock, since
+    # the ledger and the agents may have changed while we waited or asked.
+    timeout = float(os.environ.get("DIVAN_SETUP_LOCK_TIMEOUT") or LOCK_TIMEOUT)
+    with _setup_lock(timeout):
+        todo = [x for x in plan(remove, client) if x["action"] in ("install", "remove")]
+        return _execute(todo, remove)
+
+
+def _execute(todo: list[dict], remove: bool) -> int:
     rc = 0
     for x in todo:
         ok = True
@@ -226,9 +264,9 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
                 ok = False
                 break
             if remove:
-                if not unmark_owned(x["name"], kind):
+                if not unmark_owned(x["name"], kind, held=True):
                     print(f"divan could not update its record after removing {x['name']} {kind}", file=sys.stderr)
-            elif did and not mark_owned(x["name"], kind):  # recorded at once, so a later failure still leaves a trail
+            elif did and not mark_owned(x["name"], kind, held=True):  # recorded at once, so a later failure still leaves a trail
                 print(f"divan could not record that it installed {x['name']} {kind}; `--remove` will leave it",
                       file=sys.stderr)
         if ok:

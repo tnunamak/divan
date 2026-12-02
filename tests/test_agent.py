@@ -230,3 +230,62 @@ def test_a_failed_install_still_exits_nonzero_with_an_unwritable_ledger(box, tmp
     blocked.write_text("x")
     r = box.run("-y", "--client", "claude", extra={"XDG_STATE_HOME": str(blocked), "STUB_FAIL": "plugin install"})
     assert r.returncode == 1
+
+
+SLOW_CLAUDE = """#!/bin/sh
+# a fake claude that keeps its own state, is slow, and records when each call starts and ends
+case "$*" in
+  "plugin list"*) echo "list $PPID" >> "$STUB_LOG"; cat "$STUB_LIST"; exit 0;;
+esac
+echo "start $PPID $*" >> "$STUB_LOG"
+sleep 0.6
+case "$*" in
+  *"marketplace add"*) if grep -q m "$STUB_STATE" 2>/dev/null; then echo "already added"; echo "end $PPID" >> "$STUB_LOG"; exit 1; fi; echo m >> "$STUB_STATE";;
+  *"plugin install"*) echo p >> "$STUB_STATE";;
+esac
+echo "end $PPID" >> "$STUB_LOG"
+exit 0
+"""
+
+
+def test_concurrent_setups_are_serialized_and_the_ledger_matches_the_cli(box, tmp_path):
+    claude = box.bin / "claude"
+    claude.write_text(SLOW_CLAUDE)
+    state = tmp_path / "cli-state"
+    env = {"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(box.log),
+           "STUB_LIST": str(box.listing), "STUB_STATE": str(state), "CODEX_HOME": str(box.codex_home),
+           "PYTHONPATH": os.pathsep.join(sys.path)}
+    cmd = [sys.executable, "-m", "divan", "agent", "setup", "-y", "--client", "claude"]
+    p1 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    import time as _t
+    _t.sleep(0.3)                       # the first run is inside its first slow CLI call
+    p2 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    o1, e1 = p1.communicate(timeout=60)
+    o2, e2 = p2.communicate(timeout=60)
+    assert p1.returncode == 0 and p2.returncode == 0, (e1, e2)
+    events = [l.split()[:2] for l in box.log.read_text().splitlines() if not l.startswith("list")]
+    in_flight = 0
+    for kind, _pid in events:
+        in_flight += 1 if kind == "start" else -1
+        assert in_flight <= 1, "two agent CLI calls overlapped"
+    runs = []                           # the divan process behind each call, in order
+    for _kind, pid in events:
+        if not runs or runs[-1] != pid:
+            runs.append(pid)
+    assert len(runs) == 2, f"the two runs' calls interleaved: {runs}"   # all of one run's calls, then the other's
+    ledger = json.loads((tmp_path / ".local" / "state" / "divan" / "agent-setup.json").read_text())
+    assert state.read_text().split() == ["m", "p", "p"]               # what the fake CLI ended up with
+    assert ledger == {"claude": ["marketplace", "plugin"]}
+
+
+def test_a_second_setup_gives_up_after_the_lock_timeout(box, tmp_path):
+    from divan.tomledit import locked
+    from pathlib import Path
+    env = {"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(box.log),
+           "STUB_LIST": str(box.listing), "CODEX_HOME": str(box.codex_home), "DIVAN_SETUP_LOCK_TIMEOUT": "0.4",
+           "PYTHONPATH": os.pathsep.join(sys.path)}
+    with locked(Path(tmp_path / ".local" / "state" / "divan" / "agent-setup.json")):
+        r = subprocess.run([sys.executable, "-m", "divan", "agent", "setup", "-y", "--client", "claude"],
+                           env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "another divan process" in r.stderr
+    assert not any("install" in c or " add " in c for c in box.calls())

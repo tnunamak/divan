@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import re
+import time
 import tomllib
 from pathlib import Path
 
@@ -53,12 +54,25 @@ def set_key(text: str, table: str, key: str, literal: str) -> str:
 
 
 @contextlib.contextmanager
-def locked(path: Path):
+def locked(path: Path, timeout: float | None = None):
     """Hold an exclusive lock on a sidecar file while a config is read, edited and
-    written, so two divan processes cannot both edit the same original text."""
+    written, so two divan processes cannot both edit the same original text.
+    With `timeout` (seconds), give up with a ConfigError instead of waiting forever."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + ".lock"), "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise ConfigError(f"another divan process is holding {path.name}.lock; "
+                                          f"waited {timeout:g}s. Try again when it finishes") from None
+                    time.sleep(0.05)
         try:
             yield
         finally:
