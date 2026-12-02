@@ -51,7 +51,7 @@ def test_wheel_ships_the_skill_and_only_the_package(tmp_path):
     assert all(n.startswith(("divan/", "divan_cli-")) for n in names), names
     for mod in ("cli", "hooks", "agent", "settings", "join", "tomledit"):
         assert f"divan/{mod}.py" in names
-    skill = zipfile.ZipFile(wheel).read("divan/SKILL.md").decode()
+    skill = zipfile.ZipFile(wheel).read("divan/SKILL.md").decode().replace("\r\n", "\n")
     assert skill == (ROOT / "skills/divan/SKILL.md").read_text()
 
 
