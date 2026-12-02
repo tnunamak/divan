@@ -162,3 +162,16 @@ def test_find_matches_frontmatter_summary(world):
     r = world.run("find", "--profile", "team", "zanzibar")
     assert r.returncode == 0, r.stderr
     assert "s.md" in r.stdout
+
+
+def test_toml_frontmatter_and_superseded_hiding(world):
+    write(world.team / "decisions" / "DEC-01.md",
+          '+++\nid = "DEC-01"\ntitle = "Old billing choice"\nstatus = "superseded"\nsuperseded_by = ["DEC-02"]\narea = "billing"\n+++\n\nOld zxqbilling plan.\n')
+    write(world.team / "decisions" / "DEC-02.md",
+          '+++\nid = "DEC-02"\ntitle = "Current billing choice"\nstatus = "accepted"\narea = "billing"\n+++\n\nCurrent zxqbilling plan.\n')
+    r = world.run("find", "zxqbilling", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    assert "DEC-02.md" in r.stdout and "Current billing choice" in r.stdout
+    assert "DEC-01.md" not in r.stdout
+    r_all = world.run("find", "zxqbilling", "--profile", "team", "--all")
+    assert "DEC-01.md" in r_all.stdout and "DEC-02.md" in r_all.stdout

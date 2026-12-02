@@ -42,3 +42,9 @@ def test_changing_exclude_reindexes(world):
     toml = (world.team / "divan.toml").read_text()
     write(world.team / "divan.toml", toml.replace("shared = true", 'shared = true\nexclude = "INDEX.md"', 1))
     assert "INDEX.md" not in paths(world)
+
+
+def test_ishoo_worktrees_are_skipped(world):
+    write(world.team / ".ishoo" / "worktrees" / "DOC-1" / "notes" / "dup.md", "---\ntitle: Dup\n---\nzxqdup\n")
+    assert ".ishoo/worktrees/DOC-1/notes/dup.md" not in paths(world)
+    assert "zxqdup" not in world.run("find", "--profile", "team", "zxqdup").stdout
