@@ -91,10 +91,15 @@ def blob_at(top: Path, rev: str | None, path: str) -> str | None:
 
 
 def one_destination(top: Path, remote: str) -> None:
+    """A push must have exactly one receiver, and it must be the place we fetched from.
+    (URLs are not printed: they can carry credentials.)"""
     fetch = git(top, "remote", "get-url", remote).stdout.strip()
-    push = git(top, "remote", "get-url", "--push", remote).stdout.strip()
-    if fetch != push:
-        raise ConfigError(f"remote '{remote}' fetches from {fetch} but pushes to {push}; "
+    pushes = git(top, "remote", "get-url", "--push", "--all", remote).stdout.split()
+    if len(pushes) != 1:
+        raise ConfigError(f"remote '{remote}' has more than one push URL; "
+                          "land needs one destination for fetch and push")
+    if pushes[0] != fetch:
+        raise ConfigError(f"remote '{remote}': its fetch and push destinations differ; "
                           "land needs one destination for fetch and push")
 
 
@@ -162,7 +167,9 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             if git(top, "rev-list", "--count", f"{tip}..{cand}").stdout.strip() != "1":
                 raise ConfigError(f"{c.name}: internal error: outgoing range is not exactly one commit")
             _before_push(top, cand)
-            ps = git(top, "push", remote, f"{cand}:refs/heads/{dbranch}", check=False)  # this SHA, never HEAD
+            # this SHA, never HEAD; the lease makes the receiver check its tip is still `tip` at send time
+            ps = git(top, "push", f"--force-with-lease=refs/heads/{dbranch}:{tip}", remote,
+                     f"{cand}:refs/heads/{dbranch}", check=False)
             if ps.returncode == 0:
                 log(f"{c.name}: landed {cand} on {remote}/{dbranch}. Your local files were not touched; "
                     "run git pull to bring the local branch up to date (if git pull complains that a "

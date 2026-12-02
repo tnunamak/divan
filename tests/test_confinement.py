@@ -355,3 +355,47 @@ def test_land_refuses_when_push_url_differs_from_fetch_url(world):
     git(world.team, "config", f"url.{mirror}.pushInsteadOf", str(bare))
     r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
     assert r.returncode == 2 and "one destination" in r.stderr
+
+
+# ---- fourth review: one receiver, and the receiver's tip is checked at send time ----------
+
+def test_land_refuses_a_second_push_url_without_printing_urls(world):
+    bare = repo_with_remote(world)
+    mirror = world.tmp / "mirror2.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(bare), str(mirror)], check=True)
+    git(world.team, "config", "--add", "remote.origin.pushurl", str(bare))
+    git(world.team, "config", "--add", "remote.origin.pushurl", str(mirror))
+    write(world.team / "notes" / "g.md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 2 and "more than one push URL" in r.stderr and "'origin'" in r.stderr
+    assert str(mirror) not in r.stderr and str(bare) not in r.stderr
+    assert git(bare, "log", "--format=%s", "main").split() == ["init"]
+    assert git(mirror, "log", "--format=%s", "main").split() == ["init"]
+
+
+def test_rewound_destination_is_not_republished(world, monkeypatch):
+    import divan.land as L
+    bare = repo_with_remote(world)
+    init = git(bare, "rev-parse", "main").strip()
+    other = clone(world, bare, "other4")
+    write(other / "middle.md", "m\n")
+    commit(other, "middle")
+    git(other, "push", "-q")
+    middle = git(bare, "rev-parse", "main").strip()
+    write(world.team / "notes" / "g.md", GOOD)
+    calls = []
+
+    def rewind(top, cand):
+        if not calls:  # first attempt: the destination is rewound to an ancestor before the push
+            git(bare, "update-ref", "refs/heads/main", init)
+        calls.append(cand)
+    monkeypatch.setattr(L, "_before_push", rewind)
+    for k, v in world.env.items():
+        monkeypatch.setenv(k, v)
+    try:
+        land(load_context("team", None), [str(world.team / "notes" / "g.md")], "g", log=lambda s: None)
+    except ConfigError:
+        pass  # refusing is also acceptable; republishing is not
+    r = subprocess.run(["git", "-C", str(bare), "merge-base", "--is-ancestor", middle, "main"])
+    assert r.returncode != 0, "the rewound commit was published again"
+    assert len(calls) == 2 and git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
