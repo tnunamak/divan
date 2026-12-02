@@ -87,14 +87,12 @@ def _worktree_entry(top: Path, rel: str) -> tuple[str, str] | None | bool:
 def _plan(top: Path, head: str, tip: str) -> tuple[list[str], list[tuple[str, tuple[str, str] | None]]]:
     """Paths the update changes that are dirty locally: (blocking, adoptable). Adoptable ones already
     hold the incoming content, so staging them first lets the fast-forward through."""
-    changed = [p for p in git(top, "diff", "--name-only", "-z", "--no-renames", head, tip).stdout.split("\0") if p]
+    changed = {p for p in git(top, "diff", "--name-only", "-z", "--no-renames", head, tip).stdout.split("\0") if p}
     if not changed:
         return [], []
-    dirty = set()
-    out = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", *changed).stdout
-    for rec in out.split("\0"):
-        if len(rec) > 3:
-            dirty.add(rec[3:])
+    # One status of the whole tree (not a pathspec per changed file, which can exceed the argument limit).
+    out = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").stdout
+    dirty = {rec[3:] for rec in out.split("\0") if len(rec) > 3} & changed
     blocking, adopt = [], []
     for rel in sorted(dirty):
         theirs = entry_at(top, tip, rel)
