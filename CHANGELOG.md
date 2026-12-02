@@ -5,6 +5,12 @@ All notable changes to divan are recorded here. The format follows
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-02
+
+### Fixed
+
+- `divan agent set` and `divan join` edit a symlinked config (for example one managed by stow from a dotfiles repo) at its target, so the link stays in place.
+
 ## 0.2.0 - 2026-12-02
 
 ### Changed

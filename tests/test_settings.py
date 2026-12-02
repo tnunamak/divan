@@ -308,3 +308,19 @@ def test_gate_headless_shows_in_config_and_is_settable(box):
     assert settings.values()["gate_headless"] is False
     settings.set_value("gate_headless", "on")
     assert settings.values()["gate_headless"] is True
+
+
+def test_set_keeps_a_symlinked_config_linked(box, tmp_path):
+    # A config managed by stow is a symlink into a dotfiles repo; editing it must
+    # change the target and leave the link in place.
+    real = tmp_path / "dotfiles" / "config.toml"
+    real.parent.mkdir()
+    real.write_text("[agent]\nstop_gate = \"block-once\"\n")
+    link = box / "config.toml"
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to(real)
+    settings.set_value("stop_gate", "remind")
+    assert link.is_symlink() and link.resolve() == real.resolve()
+    assert 'stop_gate = "remind"' in real.read_text()
+    assert not list(box.glob("config.toml.*")), "no lock or temp file beside the link"
