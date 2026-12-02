@@ -12,8 +12,12 @@ from .config import ConfigError, Context, Corpus
 from .safe import contain, is_inside
 
 
+# Every git process land starts runs with repo hooks off (no pre-push, no reference-transaction ...).
+GIT = ["git", "-c", "core.hooksPath=/dev/null"]
+
+
 def git(repo: Path, *args, check=True, env=None, input=None) -> subprocess.CompletedProcess:
-    r = subprocess.run(["git", "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
+    r = subprocess.run([*GIT, "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
                        env=env, input=input)
     r.stdout, r.stderr = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
     if check and r.returncode != 0:
@@ -47,7 +51,7 @@ def build_commit(top: Path, parent: str | None, blobs: dict[str, tuple[bytes, st
         if parent:
             git(top, "read-tree", parent, env=env)
         for rel, (data, mode) in blobs.items():
-            sha = subprocess.run(["git", "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
+            sha = subprocess.run([*GIT, "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
                                  capture_output=True, check=True).stdout.decode().strip()
             git(top, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{rel}", env=env)
         tree = git(top, "write-tree", env=env).stdout.strip()
@@ -102,7 +106,7 @@ def fetch_tip(top: Path, remote: str, branch: str) -> str:
 
 
 def hash_blob(top: Path, data: bytes) -> str:
-    return subprocess.run(["git", "-C", str(top), "hash-object", "--stdin"], input=data,
+    return subprocess.run([*GIT, "-C", str(top), "hash-object", "--stdin"], input=data,
                           capture_output=True, check=True).stdout.decode().strip()
 
 

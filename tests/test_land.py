@@ -135,3 +135,16 @@ def test_a_mismatched_remote_is_refused_before_the_remote_is_contacted(world):
     assert r.returncode != 0 and "configured" in r.stderr
     calls = log.read_text()
     assert calls and not any(w in calls for w in ("ls-remote", " fetch", " push"))
+
+
+def test_land_does_not_run_pre_push_or_other_hooks(world):
+    bare = setup_repo(world, world.tmp)
+    marker = world.tmp / "hook-ran"
+    for name in ("pre-push", "reference-transaction", "post-commit"):
+        hook = world.team / ".git" / "hooks" / name
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+        hook.chmod(0o755)
+    r = _land_n(world)
+    assert r.returncode == 0, r.stderr
+    assert "notes/n.md" in g(bare, "ls-tree", "-r", "--name-only", "main")
+    assert not marker.exists()
