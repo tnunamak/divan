@@ -257,3 +257,28 @@ def test_your_git_commands_cannot_interleave_with_the_update(world, monkeypatch)
     assert seen[0].returncode != 0 and "index.lock" in seen[0].stderr   # git refused the user's add
     assert r.status == "updated"
     assert g(world.team, "status", "--porcelain") == ""
+
+
+def test_an_update_that_fails_after_writing_files_is_finished_by_the_next_pull(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    write(world.team / "staged.md", "a staged draft\n")
+    g(world.team, "add", "staged.md")
+    teammate(world, {"notes/new.md": NOTE})
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    head, index_before = g(world.team, "rev-parse", "HEAD"), (world.team / ".git" / "index").read_bytes()
+    real_git = pull.git
+
+    def branch_update_fails(top, *args, **kw):
+        if args[:1] == ("update-ref",) and any(str(a).startswith("refs/heads/") for a in args):
+            raise pull.ConfigError("simulated: cannot lock ref")
+        return real_git(top, *args, **kw)
+    monkeypatch.setattr(pull, "git", branch_update_fails)
+    assert pull.pull_corpus(c).status == "failed"
+    assert g(world.team, "rev-parse", "HEAD") == head
+    assert (world.team / ".git" / "index").read_bytes() == index_before   # staging untouched
+    assert not (world.team / ".git" / "index.lock").exists()
+    monkeypatch.setattr(pull, "git", real_git)
+    assert pull.pull_corpus(c).status == "updated"   # the next pull adopts the files already written
+    assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
+    assert g(world.team, "show", ":staged.md") == "a staged draft\n"

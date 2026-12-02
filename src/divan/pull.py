@@ -155,10 +155,16 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
         rt = git(top, "read-tree", "-m", "-u", head, tip, env=env, check=False)
         if rt.returncode != 0:
             raise ConfigError("fast-forward refused: " + (rt.stderr or rt.stdout).strip())
-        git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
-        with open(copy, "rb") as f:
-            os.write(lfd, f.read())
+        # The new index is complete and on disk before the branch moves. If the branch update then
+        # fails, the working tree already holds the incoming files and the next pull adopts them.
+        data = copy.read_bytes()
+        view = memoryview(data)
+        while view:
+            view = view[os.write(lfd, view):]
         os.fsync(lfd)
+        if os.fstat(lfd).st_size != len(data):
+            raise ConfigError("could not write the new index; nothing was changed")
+        git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
         os.rename(lock, real)
         committed = True
     finally:
