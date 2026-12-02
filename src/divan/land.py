@@ -1,4 +1,4 @@
-"""divan land: commit exactly the named files, pull --rebase, push, retry on a race."""
+"""divan land: build one commit with exactly the named files on the fetched destination tip, push only that commit, retry on a race."""
 import os
 import stat
 import subprocess
@@ -83,11 +83,15 @@ def hash_blob(top: Path, data: bytes) -> str:
                           capture_output=True, check=True).stdout.decode().strip()
 
 
-def blob_at(top: Path, rev: str | None, path: str) -> str | None:
+def entry_at(top: Path, rev: str | None, path: str) -> tuple[str, str] | None:
+    """(mode, object id) of `path` in `rev`, or None if absent. Mode counts: a chmod is a change."""
     if not rev:
         return None
-    r = git(top, "rev-parse", "-q", "--verify", f"{rev}:{path}", check=False)
-    return r.stdout.strip() if r.returncode == 0 else None
+    out = git(top, "ls-tree", "-z", rev, "--", path).stdout.split("\0")[0]
+    if not out:
+        return None
+    mode, _type, sha = out.split("\t", 1)[0].split()
+    return mode, sha
 
 
 def one_destination(top: Path, remote: str) -> None:
@@ -153,9 +157,9 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             if attempt == 0:  # the commit your copy of each note was based on
                 mb = git(top, "merge-base", head, tip, check=False) if head else None
                 base = mb.stdout.strip() if mb is not None and mb.returncode == 0 else None
-            for rel_top, (blob, _) in blobs.items():
-                theirs = blob_at(top, tip, rel_top)
-                if theirs != blob_at(top, base, rel_top) and theirs != hash_blob(top, blob):
+            for rel_top, (blob, mode) in blobs.items():
+                theirs = entry_at(top, tip, rel_top)
+                if theirs != entry_at(top, base, rel_top) and theirs != (mode, hash_blob(top, blob)):
                     raise ConfigError(
                         f"{c.name}: conflict on {rel_top}: it changed on {remote}/{dbranch} after your copy "
                         "was made. Run git pull and redo your change on top of it; nothing was pushed")
@@ -167,8 +171,10 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             if git(top, "rev-list", "--count", f"{tip}..{cand}").stdout.strip() != "1":
                 raise ConfigError(f"{c.name}: internal error: outgoing range is not exactly one commit")
             _before_push(top, cand)
-            # this SHA, never HEAD; the lease makes the receiver check its tip is still `tip` at send time
-            ps = git(top, "push", f"--force-with-lease=refs/heads/{dbranch}:{tip}", remote,
+            # this SHA, never HEAD; the lease makes the receiver check its tip is still `tip` at send time.
+            # No tags or submodules ride along, whatever push.followTags or push.recurseSubmodules say.
+            ps = git(top, "push", "--no-follow-tags", "--recurse-submodules=no",
+                     f"--force-with-lease=refs/heads/{dbranch}:{tip}", remote,
                      f"{cand}:refs/heads/{dbranch}", check=False)
             if ps.returncode == 0:
                 log(f"{c.name}: landed {cand} on {remote}/{dbranch}. Your local files were not touched; "

@@ -399,3 +399,27 @@ def test_rewound_destination_is_not_republished(world, monkeypatch):
     r = subprocess.run(["git", "-C", str(bare), "merge-base", "--is-ancestor", middle, "main"])
     assert r.returncode != 0, "the rewound commit was published again"
     assert len(calls) == 2 and git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
+
+
+# ---- fifth review: the push changes one ref only, and a chmod upstream is a change ---------
+
+def test_land_pushes_no_tags_even_with_follow_tags(world):
+    bare = repo_with_remote(world)
+    git(world.team, "config", "push.followTags", "true")
+    git(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "tag", "-a", "v-private", "-m", "t")
+    write(world.team / "notes" / "g.md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    assert git(bare, "for-each-ref", "--format=%(refname)") == "refs/heads/main\n"
+
+
+def test_mode_only_change_upstream_is_a_conflict(world):
+    bare = repo_with_remote(world)
+    other = clone(world, bare, "other5")
+    git(other, "update-index", "--chmod=+x", "notes/retry.md")
+    git(other, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "chmod")
+    git(other, "push", "-q")
+    write(world.team / "notes" / "retry.md", "---\ntitle: Team retry guide\nstatus: draft\n---\nedited\n")
+    r = world.run("land", str(world.team / "notes" / "retry.md"), "-m", "edit", "--profile", "team")
+    assert r.returncode == 2 and "conflict" in r.stderr
+    assert git(bare, "log", "--format=%s", "main").split() == ["chmod", "init"]
