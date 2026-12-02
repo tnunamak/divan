@@ -93,7 +93,7 @@ def test_concurrent_new_keeps_both_and_consistent_index(world):
     assert all(p.returncode == 0 for p in procs)
     assert all((world.team / "c").joinpath(f"{t}.md").exists() for t in
                ("alpha-entry", "beta-entry", "gamma-entry", "delta-entry")), outs
-    db = sqlite3.connect(world.cache / "team.sqlite")
+    db = sqlite3.connect(next(world.cache.glob("team-*.sqlite")))
     paths = {r[0] for r in db.execute("SELECT path FROM meta")}
     assert {f"c/{t}.md" for t in ("alpha-entry", "beta-entry", "gamma-entry", "delta-entry")} <= paths
     assert db.execute("SELECT count(*) FROM meta").fetchone()[0] == db.execute("SELECT count(*) FROM fts").fetchone()[0]

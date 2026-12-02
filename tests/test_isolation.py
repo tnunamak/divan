@@ -18,7 +18,7 @@ def test_team_profile_never_sees_canary(world):
     assert r.returncode == 2 and CANARY not in r.stdout
     # index files: only the team index exists, and it holds no canary
     files = sorted(p.name for p in world.cache.glob("*.sqlite"))
-    assert files == ["team.sqlite"]
+    assert files and all(f.startswith("team-") for f in files) and len(files) == 1
     assert CANARY.encode() not in b"".join(p.read_bytes() for p in world.cache.iterdir())
 
 

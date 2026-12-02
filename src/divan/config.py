@@ -101,7 +101,8 @@ def load_corpus_config(root: Path) -> CorpusConfig:
     p = root / "divan.toml"
     if not p.is_file():
         return CorpusConfig()
-    raw = p.read_bytes()
+    from .safe import contain
+    raw = contain(root, p, "divan.toml").read_bytes()
     try:
         data = tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
@@ -170,10 +171,9 @@ class Context:
         return {n for n, c in self.corpora.items() if c.cfg.shared}
 
     def index_path(self, c: Corpus) -> Path:
-        if self.path_mode:
-            h = hashlib.sha1(str(c.root).encode()).hexdigest()[:8]
-            return self.cache_dir / f"path-{c.name}-{h}.sqlite"
-        return self.cache_dir / f"{c.name}.sqlite"
+        """One cache file per (profile, canonical root), never per name."""
+        h = hashlib.sha1(f"{self.profile}\0{c.root}".encode()).hexdigest()[:12]
+        return self.cache_dir / f"{c.name}-{h}.sqlite"
 
 
 def _expand(p: str, base: Path | None = None) -> Path:
@@ -181,8 +181,19 @@ def _expand(p: str, base: Path | None = None) -> Path:
     return q if q.is_absolute() or base is None else base / q
 
 
+def _check_cache(cache: Path, corpora: dict) -> None:
+    rc = os.path.realpath(cache)
+    for c in corpora.values():
+        root = os.path.realpath(c.root)
+        if rc == root or rc.startswith(root + os.sep):
+            raise ConfigError(f"cache directory {cache} is inside corpus '{c.name}'; "
+                              "set DIVAN_CACHE to a folder outside every corpus")
+
+
 def load_context(profile: str | None = None, path: str | None = None,
                  config: str | None = None, env=os.environ) -> Context:
+    if path and (profile or env.get("DIVAN_PROFILE")):
+        raise ConfigError("--path cannot be combined with --profile or DIVAN_PROFILE")
     cache = Path(os.path.expanduser(env.get("DIVAN_CACHE", DEFAULT_CACHE)))
     cfg_path = Path(os.path.expanduser(config or env.get("DIVAN_CONFIG", DEFAULT_CONFIG)))
     data: dict = {}
@@ -201,30 +212,34 @@ def load_context(profile: str | None = None, path: str | None = None,
         c = Corpus(root.name, root)
         name = c.cfg.name or root.name
         c.name = re.sub(r"[^\w.-]+", "-", name)
+        _check_cache(cache, {c.name: c})
         return Context("(path)", {c.name: c}, c.name, cache, denylist, path_mode=True)
 
     if not data.get("corpora"):
         raise ConfigError(
             f"no corpora configured (looked for {cfg_path}); "
             "pass --path DIR to work on one repo directly")
-    corpora = {}
-    for n, v in data["corpora"].items():
-        if "path" not in v:
-            raise ConfigError(f"{cfg_path}: corpus '{n}' needs a path")
-        corpora[n] = Corpus(n, _expand(v["path"], cfg_path.parent).resolve(), v.get("remote"))
     pname = profile or env.get("DIVAN_PROFILE") or "default"
     profiles = data.get("profiles", {})
     if pname not in profiles:
         if pname != "default":
             raise ConfigError(f"profile '{pname}' not found in {cfg_path}")
-        prof = {"corpora": list(corpora), "write": next(iter(corpora)) if len(corpora) == 1 else None}
+        prof = {"corpora": list(data["corpora"]),
+                "write": next(iter(data["corpora"])) if len(data["corpora"]) == 1 else None}
     else:
         prof = profiles[pname]
     names = prof.get("corpora", [])
-    unknown = [n for n in names if n not in corpora]
+    unknown = [n for n in names if n not in data["corpora"]]
     if unknown:
         raise ConfigError(f"profile '{pname}' lists unknown corpora: {', '.join(unknown)}")
     write = prof.get("write")
     if write and write not in names:
         raise ConfigError(f"profile '{pname}': write corpus '{write}' is not in its corpora list")
-    return Context(pname, {n: corpora[n] for n in names}, write, cache, denylist)
+    corpora = {}
+    for n in names:  # only the profile's own roots are ever resolved or touched
+        v = data["corpora"][n]
+        if "path" not in v:
+            raise ConfigError(f"{cfg_path}: corpus '{n}' needs a path")
+        corpora[n] = Corpus(n, _expand(v["path"], cfg_path.parent).resolve(), v.get("remote"))
+    _check_cache(cache, corpora)
+    return Context(pname, corpora, write, cache, denylist)

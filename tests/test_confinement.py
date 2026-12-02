@@ -1,0 +1,213 @@
+import builtins
+import os
+import subprocess
+import sys
+import sqlite3
+
+import pytest
+from conftest import jq, write
+
+from divan import cli, index as ix
+from divan.config import load_context, ConfigError
+from divan.land import land
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout
+
+
+# ---- P1-1: a profile is confinement -------------------------------------------------
+
+def test_path_and_profile_are_mutually_exclusive(world):
+    r = world.run("find", "retry", "--path", str(world.team), "--profile", "team")
+    assert r.returncode == 2 and "--path" in r.stderr
+    r = world.run("find", "retry", "--path", str(world.team), env_extra={"DIVAN_PROFILE": "team"})
+    assert r.returncode == 2 and "--path" in r.stderr
+
+
+def test_excluded_roots_are_never_resolved_or_statted(world, monkeypatch):
+    seen = []
+    for mod, name in ((os.path, "realpath"), (os, "stat"), (os, "lstat"), (os.path, "exists"), (os.path, "isdir")):
+        real = getattr(mod, name)
+
+        def spy(p, *a, _real=real, **k):
+            seen.append(str(p))
+            return _real(p, *a, **k)
+        monkeypatch.setattr(mod, name, spy)
+    for k, v in world.env.items():
+        monkeypatch.setenv(k, v)
+    ctx = load_context("team", None)
+    assert list(ctx.corpora) == ["team"]
+    assert not [s for s in seen if str(world.priv) in s]
+
+
+# ---- P1-2: paths cannot escape a corpus -------------------------------------------------
+
+@pytest.fixture
+def outside(world):
+    out = world.tmp / "outside"
+    write(out / "canary.md", "---\ntitle: zzoutsidecanary\n---\nzzoutsidecanary mail leak@corp.io\n")
+    return out
+
+
+def test_symlinks_leaving_the_root_are_not_indexed_or_checked(world, outside):
+    os.symlink(outside / "canary.md", world.team / "notes" / "link.md")
+    os.symlink(outside, world.team / "linkdir")
+    r = world.run("find", "zzoutsidecanary", "--profile", "team")
+    assert "zzoutsidecanary" not in r.stdout
+    r = world.run("list", "--profile", "team", "--json")
+    assert "link" not in r.stdout and "canary" not in r.stdout
+    r = world.run("check", "--profile", "team")
+    assert "leak@corp.io" not in r.stdout and "link" not in r.stdout
+
+
+def test_template_and_new_output_cannot_escape(world, outside):
+    write(world.team / "divan.toml",
+          '[[collections]]\nname="f"\npath="notes/*.md"\ntemplate="../outside/canary.md"\n')
+    r = world.run("new", "--title", "x", "--collection", "f", "--profile", "team")
+    assert r.returncode == 2 and not (world.team / "notes" / "x.md").exists()
+    os.symlink(outside, world.team / "notes" / "out")
+    write(world.team / "divan.toml", "")
+    r = world.run("new", "--title", "planted", "--dir", "notes/out", "--profile", "team")
+    assert r.returncode == 2 and not (outside / "planted.md").exists()
+    # a dangling symlink at the destination is not followed either
+    os.symlink(outside / "victim.md", world.team / "victim.md")
+    r = world.run("new", "--title", "victim", "--profile", "team")
+    assert r.returncode == 2 and not (outside / "victim.md").exists()
+
+
+def test_divan_toml_symlink_out_is_refused(world, outside):
+    (world.team / "divan.toml").unlink()
+    write(outside / "d.toml", "[corpus]\nshared = true\n")
+    os.symlink(outside / "d.toml", world.team / "divan.toml")
+    assert world.run("find", "retry", "--profile", "team").returncode == 2
+
+
+# ---- P1-3: the cache cannot mix up corpora -----------------------------------------------
+
+def test_same_name_different_roots_get_separate_caches(world, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    write(a / "x.md", "# A\nalphaonly\n")
+    write(b / "y.md", "# B\nbetaonly\n")
+    cfgs = []
+    for n, root in (("a", a), ("b", b)):
+        c = tmp_path / f"{n}.toml"
+        c.write_text(f'[corpora.kb]\npath = "{root}"\n')
+        cfgs.append({"DIVAN_CONFIG": str(c)})
+    assert "kb:x.md" in world.run("find", "alphaonly", env_extra=cfgs[0]).stdout
+    assert "kb:y.md" in world.run("find", "betaonly", env_extra=cfgs[1]).stdout
+    assert "kb:x.md" in world.run("find", "alphaonly", env_extra=cfgs[0]).stdout
+    assert len(list(world.cache.glob("kb-*.sqlite"))) == 2
+    for db in world.cache.glob("kb-*.sqlite"):
+        con = sqlite3.connect(db)
+        root = con.execute("SELECT v FROM kv WHERE k='root'").fetchone()[0]
+        n = con.execute("SELECT count(*) FROM meta").fetchone()[0]
+        assert n == 1 and root in (str(a), str(b))
+
+
+def test_status_verifies_root(world):
+    world.run("find", "retry", "--profile", "team")
+    db = next(world.cache.glob("team-*.sqlite"))
+    con = sqlite3.connect(db)
+    con.execute("UPDATE kv SET v='/elsewhere' WHERE k='root'")
+    con.commit()
+    con.close()
+    d = jq(world.run("corpora", "--json", "--profile", "team"))
+    assert d["corpora"][0]["indexed"] == 0 and d["corpora"][0]["updated"] is None
+
+
+def test_cache_dir_inside_a_corpus_is_refused(world):
+    r = world.run("find", "retry", "--profile", "team", env_extra={"DIVAN_CACHE": str(world.team / ".cache")})
+    assert r.returncode == 2 and "cache" in r.stderr
+
+
+def test_query_runs_while_the_lock_is_held(world):
+    ctx = load_context("team", None, env=world.env)
+    c = ctx.corpora["team"]
+    with ix.session(ctx, c) as db:
+        p = subprocess.Popen([sys.executable, "-m", "divan", "find", "retry", "--profile", "team"],
+                             env=world.env, stdout=subprocess.PIPE, text=True)
+        with pytest.raises(subprocess.TimeoutExpired):
+            p.wait(timeout=1.5)
+        assert db.execute("SELECT count(*) FROM meta").fetchone()[0] >= 2
+    assert "team:notes/retry.md" in p.communicate(timeout=30)[0]
+
+
+# ---- P1-4: land commits exactly the given files ------------------------------------------
+
+def repo_with_remote(world):
+    bare = world.tmp / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(world.team, "init", "-q", "-b", "main")
+    git(world.team, "add", "-A")
+    git(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "init")
+    git(world.team, "remote", "add", "origin", str(bare))
+    git(world.team, "push", "-q", "-u", "origin", "main")
+    return bare
+
+
+GOOD = "---\ntitle: G\nstatus: draft\n---\nbody\n"
+
+
+def test_land_rejects_globs_directories_and_missing(world):
+    repo_with_remote(world)
+    write(world.team / "notes" / "g.md", GOOD)
+    for arg in ("notes/*.md", "notes", "notes/missing.md"):
+        r = world.run("land", str(world.team / arg), "-m", "x", "--profile", "team")
+        assert r.returncode == 2, arg
+    assert git(world.team, "log", "--format=%s").split("\n")[0] == "init"
+
+
+def test_land_uses_literal_pathspecs(world):
+    repo_with_remote(world)
+    write(world.team / "notes" / "a.md", GOOD)
+    write(world.team / "notes" / "[ab].md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "[ab].md"), "-m", "lit", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    assert git(world.team, "show", "--name-only", "--format=", "HEAD").split("\n")[0] == "notes/[ab].md"
+    assert "notes/a.md" not in git(world.team, "ls-files")
+
+
+def test_land_refuses_when_branch_has_other_unpushed_commits(world):
+    bare = repo_with_remote(world)
+    write(world.team / "notes" / "secretish.md", GOOD)
+    git(world.team, "add", "-A")
+    git(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "local only")
+    write(world.team / "notes" / "g.md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 2 and "unpushed" in r.stderr
+    assert git(bare, "log", "--format=%s", "main").split("\n")[0] == "init"
+    assert "g.md" not in git(world.team, "ls-files")
+
+
+def test_land_commits_the_bytes_check_inspected(world, monkeypatch):
+    repo_with_remote(world)
+    f = world.team / "notes" / "race.md"
+    write(f, GOOD)
+    import divan.land as L
+    real = L.check_corpus
+
+    def racing(*a, **k):
+        out = real(*a, **k)
+        f.write_text(GOOD + "now with /home/alice/key and bob@corp.io\n")  # edited after the check
+        return out
+    monkeypatch.setattr(L, "check_corpus", racing)
+    for k, v in world.env.items():
+        monkeypatch.setenv(k, v)
+    ctx = load_context("team", None)
+    land(ctx, [str(f)], "race", log=lambda s: None)
+    assert git(world.team, "show", "HEAD:notes/race.md") == GOOD
+
+
+# ---- P2: path arguments must stay inside the corpus --------------------------------------
+
+def test_check_rejects_paths_outside_the_corpus(world, outside):
+    r = world.run("check", str(outside / "canary.md"), "--profile", "team")
+    assert r.returncode == 2 and "leak@corp.io" not in r.stdout
+    r = world.run("check", "../outside/canary.md", "--profile", "team", cwd=world.team / "notes")
+    assert r.returncode == 2
+    os.symlink(outside / "canary.md", world.team / "notes" / "ln.md")
+    r = world.run("check", "notes/ln.md", "--profile", "team")
+    assert r.returncode == 2
+    r = world.run("check", "notes/does-not-exist.md", "--profile", "team")
+    assert r.returncode == 2

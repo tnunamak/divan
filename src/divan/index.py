@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import Corpus
 from .doc import fm_json, parse
+from .safe import is_inside
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".worktrees"}
 SKIP_NAMES = {"INDEX.md", "README.md", "_template.md"}
@@ -22,10 +23,13 @@ def is_indexable(name: str) -> bool:
 
 def walk_md(root: Path, only_indexable=True):
     for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        dns[:] = [d for d in dns if d not in SKIP_DIRS
+                  and (not os.path.islink(os.path.join(dp, d)) or is_inside(root, os.path.join(dp, d)))]
         for fn in fns:
             if fn.endswith(".md") and (not only_indexable or is_indexable(fn)):
                 full = Path(dp) / fn
+                if full.is_symlink() and not is_inside(root, full):
+                    continue
                 yield full.relative_to(root).as_posix(), full
 
 
@@ -119,15 +123,20 @@ def refresh(db, corpus: Corpus):
         raise
 
 
-def open_fresh(ctx, corpus: Corpus, rebuild=False) -> sqlite3.Connection:
-    """Open the corpus index, brought up to date under the file lock."""
+@contextlib.contextmanager
+def session(ctx, corpus: Corpus, rebuild=False):
+    """Index brought up to date and queried under one lock: nothing can swap the
+    data between the freshness check and the query."""
     path = ctx.index_path(corpus)
     with locked(path):
         db = _connect(path)
-        if rebuild:
-            db.execute("DELETE FROM kv WHERE k='root'")
-        refresh(db, corpus)
-    return db
+        try:
+            if rebuild:
+                db.execute("DELETE FROM kv WHERE k='root'")
+            refresh(db, corpus)
+            yield db
+        finally:
+            db.close()
 
 
 def terms(words):
@@ -187,14 +196,19 @@ def status(ctx, corpus: Corpus) -> dict:
     out = {"index": str(p), "indexed": 0, "stale": None, "updated": None}
     if not p.exists():
         return out
-    db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=30)
     try:
-        known = {r[0]: (r[1], r[2]) for r in db.execute("SELECT path,mtime_ns,size FROM meta")}
-        upd = db.execute("SELECT v FROM kv WHERE k='updated'").fetchone()
+        with locked(p):
+            db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=30)
+            try:
+                known = {r[0]: (r[1], r[2]) for r in db.execute("SELECT path,mtime_ns,size FROM meta")}
+                upd = db.execute("SELECT v FROM kv WHERE k='updated'").fetchone()
+                root = db.execute("SELECT v FROM kv WHERE k='root'").fetchone()
+            finally:
+                db.close()
     except sqlite3.Error:
         return out
-    finally:
-        db.close()
+    if not root or root[0] != str(corpus.root):
+        return out
     out["indexed"] = len(known)
     out["updated"] = int(upd[0]) if upd and upd[0] else None
     stale, seen = 0, set()

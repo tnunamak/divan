@@ -2,6 +2,7 @@
 import argparse
 import datetime
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ from . import index as ix
 from .check import check_corpus, findings_json
 from .config import ConfigError, Context, load_context
 from .land import land
+from .safe import is_inside
 from .write import new_entry
 
 
@@ -28,9 +30,8 @@ def cmd_find(ctx: Context, a):
     corpora = ctx.select(a.corpus)
     sections = []
     for c in corpora:
-        db = ix.open_fresh(ctx, c, rebuild=a.rebuild)
-        total, hits, weak = ix.find(db, a.query, collection=a.collection, include_all=a.all, n=a.n)
-        db.close()
+        with ix.session(ctx, c, rebuild=a.rebuild) as db:
+            total, hits, weak = ix.find(db, a.query, collection=a.collection, include_all=a.all, n=a.n)
         sections.append((c, total, hits, weak))
     if a.json:
         _emit({"profile": ctx.profile, "query": " ".join(a.query), "corpora": [
@@ -65,7 +66,8 @@ def cmd_new(ctx: Context, a):
     col = c.cfg.first(rel)
     if a.collection and (col is None or col.name != a.collection):
         print(f"note: {rel} does not match the paths of collection '{a.collection}'", file=sys.stderr)
-    ix.open_fresh(ctx, c).close()
+    with ix.session(ctx, c):
+        pass
     print(dest)
     return 0
 
@@ -75,28 +77,29 @@ def cmd_land(ctx: Context, a):
     return 0
 
 
-def _rel_files(c, files):
-    out = []
-    for f in files:
-        p = Path(f).expanduser().absolute()
-        try:
-            out.append(p.resolve().relative_to(c.root).as_posix())
-        except ValueError:
-            out.append(f)  # already relative to the corpus root
-    return out
+def _locate(c, f):
+    """Corpus-relative path of f (cwd-relative or corpus-relative), or None if f is not inside c."""
+    cands = [Path(f).expanduser().absolute(), c.root / f]
+    for p in cands:
+        if os.path.lexists(p) and is_inside(c.root, p):
+            return os.path.relpath(os.path.realpath(p), c.root).replace(os.sep, "/")
+    return None
 
 
 def cmd_check(ctx: Context, a):
     corpora = ctx.select(a.corpus)
-    if a.files and len(corpora) > 1:
-        corpora = [c for c in corpora if any(
-            Path(f).expanduser().absolute().resolve().is_relative_to(c.root) for f in a.files)]
-        if not corpora:
-            raise ConfigError("none of the files is inside a corpus of this profile")
+    per = {}
+    for f in a.files:
+        homes = [(c, r) for c in corpora if (r := _locate(c, f)) is not None]
+        if not homes:
+            raise ConfigError(f"{f}: not an existing file inside a corpus of profile '{ctx.profile}'")
+        for c, r in homes:
+            per.setdefault(c.name, []).append(r)
+    if a.files:
+        corpora = [c for c in corpora if c.name in per]
     allf, rows_all = [], []
     for c in corpora:
-        files = _rel_files(c, a.files) if a.files else None
-        fs, rows = check_corpus(ctx, c, files, a.explain)
+        fs, rows = check_corpus(ctx, c, per.get(c.name) if a.files else None, a.explain)
         allf += fs
         rows_all += [dict(r, corpus=c.name) for r in rows]
     errors = sum(f.severity == "error" for f in allf)
@@ -130,9 +133,8 @@ def cmd_list(ctx: Context, a):
     fields = [f for f in (a.fields or "").split(",") if f]
     out = []
     for c in ctx.select(a.corpus):
-        db = ix.open_fresh(ctx, c)
-        rows = ix.listing(db)
-        db.close()
+        with ix.session(ctx, c) as db:
+            rows = ix.listing(db)
         for path, title, fmj, col in rows:
             if a.collection and col != a.collection:
                 continue

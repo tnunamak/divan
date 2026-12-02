@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .config import ConfigError, Context, Corpus
 from .doc import slugify
+from .safe import contain
 
 
 def _q(s: str) -> str:
@@ -28,9 +29,10 @@ def new_entry(ctx: Context, corpus: Corpus, title: str, collection: str | None, 
     if ".." in parts or Path(rel_dir).is_absolute():
         raise ConfigError("--dir must stay inside the corpus")
     folder = corpus.root.joinpath(*parts)
+    contain(corpus.root, folder, "output folder")
     date = datetime.date.today().isoformat()
     if col and col.template:
-        tpl = corpus.root / col.template
+        tpl = contain(corpus.root, corpus.root / col.template, "template")
         if not tpl.is_file():
             raise ConfigError(f"template not found: {tpl}")
         text = tpl.read_text(encoding="utf-8")
@@ -38,8 +40,10 @@ def new_entry(ctx: Context, corpus: Corpus, title: str, collection: str | None, 
             text = text.replace(k, v)
     else:
         text = f"---\ntitle: {_q(title)}\ndate: {date}\n---\n\n# {title}\n\n"
-    folder.mkdir(parents=True, exist_ok=True)
     dest = folder / f"{slug}.md"
+    contain(corpus.root, dest.parent, "output folder")
+    folder.mkdir(parents=True, exist_ok=True)
+    contain(corpus.root, folder, "output folder")
     try:
         with open(dest, "x", encoding="utf-8") as fh:  # exclusive: never overwrite
             fh.write(text)

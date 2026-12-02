@@ -5,9 +5,10 @@ import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .config import Context, Corpus
+from .config import ConfigError, Context, Corpus
 from .doc import parse
 from .index import walk_md
+from .safe import contain
 
 
 @dataclass
@@ -136,8 +137,9 @@ def expand_files(root: Path, files: list[str]):
 
 
 def check_corpus(ctx: Context, corpus: Corpus, files: list[str] | None = None,
-                 explain: bool = False):
-    """Return (findings, explain_rows). files are paths relative to the corpus root."""
+                 explain: bool = False, read=None):
+    """Return (findings, explain_rows). files are paths relative to the corpus root.
+    read(rel) -> bytes lets a caller hand over the exact bytes to inspect."""
     cfg = corpus.cfg
     denylist = load_denylist(ctx.denylist_file) if cfg.shared else []
     shared = ctx.shared_names() | ({corpus.name} if cfg.shared else set())
@@ -149,8 +151,9 @@ def check_corpus(ctx: Context, corpus: Corpus, files: list[str] | None = None,
     findings, rows = [], []
     for rel, full in sorted(targets):
         try:
-            text = full.read_text(encoding="utf-8", errors="replace")
-        except OSError as e:
+            data = read(rel) if read else contain(corpus.root, full, "file").read_bytes()
+            text = data.decode("utf-8", errors="replace")
+        except (OSError, ConfigError) as e:
             findings.append(Finding(corpus.name, rel, 0, "error", "unreadable", str(e)))
             continue
         d = parse(text, full.name)
