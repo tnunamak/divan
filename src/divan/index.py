@@ -12,22 +12,28 @@ from .doc import fm_json, parse
 from .safe import is_inside
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".worktrees"}
-SKIP_NAMES = {"INDEX.md", "README.md", "_template.md"}
+ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"}  # the corpus's own docs, at its root only
 BODY_CAP = 200_000
-SCHEMA = 4
+SCHEMA = 5
 
 
-def is_indexable(name: str) -> bool:
-    return name.endswith(".md") and name not in SKIP_NAMES and not name.startswith("INDEX-")
+def is_excluded(rel: str, cfg) -> bool:
+    """Skipped by default: the corpus's own root docs and its configured template files.
+    A corpus adds more with `[corpus] exclude = [globs]`. Nested README.md files are entries."""
+    if rel in ROOT_DOCS or (cfg is not None and (rel in cfg.templates() or cfg.excluded(rel))):
+        return True
+    return False
 
 
-def walk_md(root: Path, only_indexable=True):
+def walk_md(root: Path, cfg=None, only_indexable=True):
     for dp, dns, fns in os.walk(root):
         dns[:] = [d for d in dns if d not in SKIP_DIRS
                   and (not os.path.islink(os.path.join(dp, d)) or is_inside(root, os.path.join(dp, d)))]
         for fn in fns:
-            if fn.endswith(".md") and (not only_indexable or is_indexable(fn)):
+            if fn.endswith(".md"):
                 full = Path(dp) / fn
+                if only_indexable and is_excluded(full.relative_to(root).as_posix(), cfg):
+                    continue
                 if full.is_symlink() and not is_inside(root, full):
                     continue
                 yield full.relative_to(root).as_posix(), full
@@ -84,7 +90,7 @@ def refresh(db, corpus: Corpus):
         retag = _kv(db, "cfg") != cfg.fingerprint
         known = {r[0]: r[1:] for r in db.execute("SELECT path,mtime_ns,size,id FROM meta")}
         seen = set()
-        for rel, full in walk_md(corpus.root):
+        for rel, full in walk_md(corpus.root, corpus.cfg):
             try:
                 st = full.stat()
             except OSError:
@@ -212,7 +218,7 @@ def status(ctx, corpus: Corpus) -> dict:
     out["indexed"] = len(known)
     out["updated"] = int(upd[0]) if upd and upd[0] else None
     stale, seen = 0, set()
-    for rel, full in walk_md(corpus.root):
+    for rel, full in walk_md(corpus.root, corpus.cfg):
         seen.add(rel)
         st = full.stat()
         if known.get(rel) != (st.st_mtime_ns, st.st_size):

@@ -1,4 +1,5 @@
 """User config (corpora, profiles) and per-corpus divan.toml."""
+import functools
 import hashlib
 import os
 import re
@@ -17,6 +18,7 @@ class ConfigError(Exception):
     pass
 
 
+@functools.lru_cache(maxsize=256)
 def glob_re(g: str) -> re.Pattern:
     if g.endswith("/"):
         g += "**"
@@ -73,11 +75,18 @@ class CorpusConfig:
     name: str | None = None
     shared: bool = False
     guide: str | None = None
+    exclude: list[str] = field(default_factory=list)
     allow_emails: list[str] = field(default_factory=list)
     private_corpora: list[str] = field(default_factory=list)
     severity: dict[str, str] = field(default_factory=dict)
     collections: list[Collection] = field(default_factory=list)
     fingerprint: str = ""
+
+    def templates(self) -> set[str]:
+        return {c.template for c in self.collections if c.template}
+
+    def excluded(self, rel: str) -> bool:
+        return any(glob_re(g).match(rel) for g in self.exclude)
 
     def resolve(self, rel: str) -> list[Collection]:
         return [c for c in self.collections if c.matches(rel)]
@@ -114,6 +123,7 @@ def load_corpus_config(root: Path) -> CorpusConfig:
     corpus = data.get("corpus", {})
     cc.name = corpus.get("name")
     cc.shared = bool(corpus.get("shared", False))
+    cc.exclude = _list(corpus.get("exclude"), "[corpus] exclude")
     if corpus.get("guide") is not None:
         if not isinstance(corpus["guide"], str):
             raise ConfigError(f"{p}: [corpus] guide must be a file path")

@@ -5,6 +5,10 @@ All notable changes to divan are recorded here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- Indexing no longer hard-codes which file names to skip. By default divan skips only a corpus's own docs at its root (`README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`) and the files named as collection `template`s. Nested `README.md` files, `INDEX.md` and `INDEX-*.md` are indexed like any other file. A corpus adds exclusions with `[corpus] exclude = ["glob", ...]`.
+
 ### Added
 
 - Plugin for Claude Code and Codex (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`): the skill plus five hooks. The skill now lives only at `skills/divan/SKILL.md`; `divan skill` prints the packaged symlink of it.

@@ -116,6 +116,7 @@ A profile opens only its own corpora's paths and index files (`~/.cache/divan/<c
 [corpus]
 shared = true            # turns on the strict leak checks in `divan check`
 guide = "docs/WRITING.md"   # what `divan guide` prints (default: AGENTS.md, CLAUDE.md, README.md)
+exclude = ["INDEX*.md"]     # files that are not entries
 
 [[collections]]
 name = "findings"
@@ -136,7 +137,7 @@ search = false                      # only with --all or --collection
 allow_emails = ["*@example.com"]
 ```
 
-Undeclared files belong to no collection and stay searchable.
+Undeclared files belong to no collection and stay searchable. Indexing skips only the corpus's own root docs (`README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`), the collections' `template` files and anything matching `[corpus] exclude`; a nested `README.md` is an entry like any other file.
 
 `divan new` fills `{placeholders}` in `filename`, `dir` and the template (`{{name}}` there). Built in: `slug`, `date`, `title`. Add more with `--var key=value` or a `[vars]` table in the user config (for example `author = "alice"`). A missing placeholder is an error that names it. `--dir` replaces the collection's `dir` pattern. A folder-per-item corpus can say `dir = "{author}/{date}-{slug}"` with `filename = "TAKEAWAYS.md"`.
 
@@ -146,7 +147,7 @@ Undeclared files belong to no collection and stay searchable.
 - `divan new --title T [--corpus C] [--collection X] [--dir SUB] [--var key=value]` create an entry; refuses to overwrite; prints the path.
 - `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
-- `divan list [--topics] [--corpus C] [--collection X] [--where key=value] [--since 7d] [--fields a,b] [--json]` replaces hand-kept index files. `--topics` prints one line per top-level folder (entries, top 3 tags, else title words) in place of a hand-made root `INDEX.md`; divan never requires `INDEX.md` and skips `INDEX.md`, `README.md` and `_template.md` when indexing. `--since 7d|2w|3m` keeps entries dated that recently (frontmatter `date`, `updated` or `created`, else file mtime).
+- `divan list [--topics] [--corpus C] [--collection X] [--where key=value] [--since 7d] [--fields a,b] [--json]` replaces hand-kept index files. `--topics` prints one line per top-level folder (entries, top 3 tags, else title words) in place of a hand-made root `INDEX.md`; divan never requires `INDEX.md`. `--since 7d|2w|3m` keeps entries dated that recently (frontmatter `date`, `updated` or `created`, else file mtime).
 - `divan join URL [--path P] [--name N] [--author A]` clone a knowledge-base repo and register it (see Set up your agent).
 - `divan agent setup [--status] [--json] [--client C] [-y] [--remove]` install the plugin into Claude Code, Codex and Antigravity through their own CLIs.
 - `divan agent config [--json]` and `divan agent set KEY VALUE` show and change the hook settings (see Customise or turn off).
