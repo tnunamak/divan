@@ -1,0 +1,61 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook claude SessionStart",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook claude PreToolUse",
+            "timeout": 15
+          }
+        ],
+        "matcher": "WebSearch|WebFetch"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook claude PostToolUse",
+            "timeout": 15
+          }
+        ],
+        "matcher": "Bash|WebSearch|WebFetch"
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook claude PreCompact",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook claude Stop",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

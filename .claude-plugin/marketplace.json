@@ -1,0 +1,13 @@
+{
+  "name": "divan",
+  "owner": { "name": "Tim Nunamaker" },
+  "metadata": { "description": "divan: search and write your markdown knowledge bases from your coding agent" },
+  "plugins": [
+    {
+      "name": "divan",
+      "source": "./",
+      "description": "Search your knowledge base before researching, save findings after, and never lose research at the end of a session.",
+      "category": "productivity"
+    }
+  ]
+}

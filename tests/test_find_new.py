@@ -109,7 +109,7 @@ def test_skill_command_prints_the_packaged_skill(tmp_path):
     r = subprocess.run([sys.executable, "-m", "divan", "skill"], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr  # works with no config at all
     assert r.stdout.startswith("---\nname: divan\n")
-    assert r.stdout == (Path(__file__).parent.parent / "SKILL.md").read_text()
+    assert r.stdout == (Path(__file__).parent.parent / "skills" / "divan" / "SKILL.md").read_text()
 
 
 WORK_TOML = '''[[collections]]

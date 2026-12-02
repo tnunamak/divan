@@ -1,0 +1,59 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook codex SessionStart",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook codex PreToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook codex PostToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook codex PreCompact",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook codex Stop",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

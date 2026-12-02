@@ -1,0 +1,10 @@
+{
+  "name": "divan",
+  "description": "Search your knowledge base before researching, save findings after, and never lose research at the end of a session.",
+  "author": { "name": "Tim Nunamaker" },
+  "homepage": "https://github.com/tnunamak/divan",
+  "repository": "https://github.com/tnunamak/divan",
+  "license": "Apache-2.0",
+  "skills": "./skills/",
+  "hooks": "./hooks/claude.json"
+}
