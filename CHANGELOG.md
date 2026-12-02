@@ -36,6 +36,8 @@ All notable changes to divan are recorded here. The format follows
 
 ### Added
 
+- `divan --version`.
+- The release tests also install the built wheel and sdist into fresh virtual environments and run `divan --version`, `--help`, `skill` and a hook call, check the version equals the tag, and check the packaged skill, hook and plugin files are present (`packaging/smoke.sh`).
 - `[agent] gate_headless` (default false): the Stop gate no longer blocks or reminds in headless Claude runs (`CLAUDE_CODE_ENTRYPOINT` starting with `sdk`, such as `claude -p`), so a parent process keeps the result it reads. Set it true to gate them too. Codex and Antigravity are treated as interactive until a real headless payload is captured with `DIVAN_HOOK_LOG`.
 - `DIVAN_HOOK_LOG=<dir>` records every hook call's raw stdin and output (for capturing real payloads).
 - Plugin for Claude Code and Codex (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`): the skill plus five hooks. The skill now lives only at `skills/divan/SKILL.md`; `divan skill` prints the packaged symlink of it.

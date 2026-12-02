@@ -313,6 +313,8 @@ def cmd_agent_set(ctx, a):
 
 def build_parser():
     ap = argparse.ArgumentParser(prog="divan", description="Search and write markdown knowledge-base repos.")
+    from . import __version__
+    ap.add_argument("--version", action="version", version=f"divan {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     cm = _common()
 

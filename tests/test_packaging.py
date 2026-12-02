@@ -149,6 +149,9 @@ def test_tests_and_build_share_one_checkout_and_publish_has_none():
     i_test = next(i for i, r in enumerate(runs) if "pytest" in r)
     i_build = next(i for i, r in enumerate(runs) if "uv build" in r)
     assert i_test < i_build
+    i_smoke = next(i for i, r in enumerate(runs) if "packaging/smoke.sh" in r)
+    i_digest = next(i for i, r in enumerate(runs) if "sha256sum" in r)
+    assert i_build < i_smoke < i_digest          # smoke-test the built files before their digests are taken
     assert any(u.startswith("actions/upload-artifact") for u in uses)
     assert "git rev-parse HEAD" in "".join(runs)
     out = _wf()["jobs"]["test"]["outputs"]
@@ -245,3 +248,22 @@ def test_installer_has_no_pipe_to_sh_and_runs_main_last():
     assert "| sh" not in code and "|sh" not in code
     assert text.endswith("\n}") and "\n{\nset -eu" in text  # one group, closing brace is the last byte
     assert "trap cleanup EXIT" in text and "mktemp" in text
+
+
+def test_cli_reports_its_version():
+    from divan import __version__
+    r = subprocess.run([sys.executable, "-m", "divan", "--version"], capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip() == f"divan {__version__}"
+
+
+@pytest.mark.skipif(not shutil.which("uv"), reason="uv not installed")
+def test_smoke_script_passes_on_a_real_build_and_catches_a_wrong_version(tmp_path):
+    from divan import __version__
+    out = tmp_path / "dist"
+    subprocess.run(["uv", "build", "-q", "--out-dir", str(out)], cwd=ROOT, check=True, capture_output=True)
+    ok = subprocess.run(["sh", str(ROOT / "packaging" / "smoke.sh"), str(out), __version__],
+                        capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    assert "smoke(wheel): ok" in ok.stdout and "smoke(sdist): ok" in ok.stdout
+    bad = subprocess.run(["sh", str(ROOT / "packaging" / "smoke.sh"), str(out), "9.9.9"], capture_output=True, text=True)
+    assert bad.returncode != 0 and "expected 'divan 9.9.9'" in bad.stderr
