@@ -10,6 +10,8 @@ import pytest
 STUB = """#!/bin/sh
 echo "$0 $@" >> "$STUB_LOG"
 if [ "$1 $2" = "plugin list" ] && [ -n "$STUB_LIST" ]; then cat "$STUB_LIST"; fi
+if [ -n "$STUB_SAY" ]; then case "$*" in *"$STUB_SAY"*) echo "already added"; exit 1;; esac; fi
+if [ -n "$STUB_FAIL" ]; then case "$*" in *"$STUB_FAIL"*) exit 1;; esac; fi
 exit ${STUB_EXIT:-0}
 """
 
@@ -140,3 +142,40 @@ def test_codex_trust_warning_at_install_status_and_json(box):
     assert "/hooks" not in r.stdout
     r = box.run("-y", "--client", "antigravity")
     assert "/hooks" not in r.stdout
+
+
+def _mutations(box):
+    return [c for c in box.calls() if " list" not in c]
+
+
+def test_remove_cleans_up_a_marketplace_left_by_a_failed_install(box):
+    r = box.run("-y", "--client", "claude", extra={"STUB_FAIL": "plugin install"})
+    assert r.returncode == 1
+    box.log.write_text("")
+    r = box.run("-y", "--remove", "--client", "claude")
+    assert r.returncode == 0, r.stderr
+    assert _mutations(box) == ["claude plugin marketplace remove divan"]
+    box.log.write_text("")
+    r = box.run("-y", "--remove", "--client", "claude")           # the record is gone: nothing left to do
+    assert _mutations(box) == [] and "already removed" in r.stdout
+
+
+def test_remove_never_touches_a_marketplace_that_was_already_there(box):
+    r = box.run("-y", "--client", "claude", extra={"STUB_SAY": "marketplace add"})
+    assert r.returncode == 0, r.stderr
+    box.listing.write_text(json.dumps([{"id": "divan@divan"}]))
+    box.log.write_text("")
+    r = box.run("-y", "--remove", "--client", "claude")
+    assert r.returncode == 0
+    assert _mutations(box) == ["claude plugin uninstall divan@divan"]
+
+
+def test_remove_with_no_record_and_nothing_installed_does_nothing(box):
+    r = box.run("-y", "--remove")
+    assert r.returncode == 0 and _mutations(box) == []
+
+
+def test_setup_records_what_it_added(box):
+    box.run("-y", "--client", "claude")
+    rec = json.loads((box.log.parent / ".local" / "state" / "divan" / "agent-setup.json").read_text())
+    assert rec == {"claude": ["marketplace", "plugin"]}

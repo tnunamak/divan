@@ -23,7 +23,49 @@ CODEX_TRUST = ("IMPORTANT: Codex keeps the divan hooks inactive until you approv
                "in Codex (the skill still works).")
 
 
+def owned_path() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "divan" / "agent-setup.json"
+
+
+def read_owned() -> dict:
+    """What `divan agent setup` itself added, per agent: {"claude": ["marketplace", "plugin"]}."""
+    try:
+        d = json.loads(owned_path().read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_owned(d: dict) -> None:
+    try:
+        p = owned_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(d, indent=1))
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def mark_owned(client: str, kind: str) -> None:
+    d = read_owned()
+    if kind not in d.get(client, []):
+        d[client] = [*d.get(client, []), kind]
+        _write_owned(d)
+
+
+def unmark_owned(client: str, kind: str) -> None:
+    d = read_owned()
+    if kind in d.get(client, []):
+        d[client] = [k for k in d[client] if k != kind]
+        if not d[client]:
+            del d[client]
+        _write_owned(d)
+
+
 class Client:
+    """`add` and `remove` are lists of (kind, args); kind is "marketplace" or "plugin"."""
     def __init__(self, name, binary, add, remove, note=""):
         self.name, self.binary, self.add, self.remove, self.note = name, binary, add, remove, note
 
@@ -49,47 +91,61 @@ class Client:
 
 CLIENTS = {
     "claude": Client("claude", "claude",
-                     add=[["plugin", "marketplace", "add", SOURCE], ["plugin", "install", PLUGIN]],
-                     remove=[["plugin", "uninstall", PLUGIN], ["plugin", "marketplace", "remove", "divan"]],
+                     add=[("marketplace", ["plugin", "marketplace", "add", SOURCE]), ("plugin", ["plugin", "install", PLUGIN])],
+                     remove=[("plugin", ["plugin", "uninstall", PLUGIN]),
+                             ("marketplace", ["plugin", "marketplace", "remove", "divan"])],
                      note="Start a new Claude Code session to load the hooks."),
     "codex": Client("codex", "codex",
-                    add=[["plugin", "marketplace", "add", SOURCE], ["plugin", "add", PLUGIN]],
-                    remove=[["plugin", "remove", PLUGIN], ["plugin", "marketplace", "remove", "divan"]],
+                    add=[("marketplace", ["plugin", "marketplace", "add", SOURCE]), ("plugin", ["plugin", "add", PLUGIN])],
+                    remove=[("plugin", ["plugin", "remove", PLUGIN]),
+                            ("marketplace", ["plugin", "marketplace", "remove", "divan"])],
                     note=CODEX_TRUST),
     "antigravity": Client("antigravity", "agy",
-                          add=[["plugin", "install", SOURCE_URL]],
-                          remove=[["plugin", "uninstall", "divan"]],
+                          add=[("plugin", ["plugin", "install", SOURCE_URL])],
+                          remove=[("plugin", ["plugin", "uninstall", "divan"])],
                           note="Start a new Antigravity session to load the hooks."),
 }
 
 
+def remove_steps(c: Client, inst, owned: dict) -> list[tuple[str, list[str]]]:
+    """Undo only what divan added: the plugin if it is installed (or divan installed it),
+    the marketplace only if divan itself added it (never one that was already there)."""
+    mine = owned.get(c.name, [])
+    return [(k, a) for k, a in c.remove
+            if (k == "plugin" and (inst is not False or k in mine)) or (k == "marketplace" and k in mine)]
+
+
 def plan(remove: bool, only: list[str] | None) -> list[dict]:
     names = only or list(CLIENTS)
+    owned = read_owned()
     out = []
     for n in names:
         c = CLIENTS[n]
         detected = shutil.which(c.binary) is not None
         inst = c.installed() if detected else None
+        steps = remove_steps(c, inst, owned) if remove else c.add
         if not detected:
             action = "skip"
         elif remove:
-            action = "remove" if inst is not False else "none"
+            action = "remove" if steps else "none"
         else:
             action = "none" if inst else "install"
-        steps = c.remove if remove else c.add
         out.append({"name": n, "detected": detected, "installed": inst, "action": action,
-                    "commands": [c.cmd(*s) for s in steps] if action in ("install", "remove") else [],
+                    "commands": [c.cmd(*a) for _, a in steps] if action in ("install", "remove") else [],
+                    "kinds": [k for k, _ in steps] if action in ("install", "remove") else [],
                     "notice": c.note})
     return out
 
 
-def _run(cmd: list[str]) -> bool:
+def _run(cmd: list[str]) -> tuple[bool, bool]:
+    """(succeeded, divan_did_it): an "already ..." reply means someone else got there first."""
     print("$ " + " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     text = (r.stdout + r.stderr).strip()
     if text:
         print("  " + text.replace("\n", "\n  "))
-    return r.returncode == 0 or "already" in text.lower()
+    already = "already" in text.lower()
+    return r.returncode == 0 or already, r.returncode == 0 and not already
 
 
 def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remove: bool) -> int:
@@ -139,10 +195,15 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
     rc = 0
     for x in todo:
         ok = True
-        for c in x["commands"]:
-            if not _run(c):
+        for kind, c in zip(x["kinds"], x["commands"]):
+            good, did = _run(c)
+            if not good:
                 ok = False
                 break
+            if remove:
+                unmark_owned(x["name"], kind)
+            elif did:
+                mark_owned(x["name"], kind)  # recorded at once, so a later failure still leaves a trail
         if ok:
             print(f"{x['name']}: {'removed' if remove else 'installed'}.")
             if not remove and CLIENTS[x["name"]].note:
