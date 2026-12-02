@@ -18,6 +18,11 @@ PLUGIN = "divan@divan"
 FALLBACK = f"npx skills add {SOURCE} -g"
 
 
+CODEX_TRUST = ("IMPORTANT: Codex keeps the divan hooks inactive until you approve them. Open Codex, go to "
+               "/hooks and trust the divan hooks. Until then the search-first and save-after checks do nothing "
+               "in Codex (the skill still works).")
+
+
 class Client:
     def __init__(self, name, binary, add, remove, note=""):
         self.name, self.binary, self.add, self.remove, self.note = name, binary, add, remove, note
@@ -50,7 +55,7 @@ CLIENTS = {
     "codex": Client("codex", "codex",
                     add=[["plugin", "marketplace", "add", SOURCE], ["plugin", "add", PLUGIN]],
                     remove=[["plugin", "remove", PLUGIN], ["plugin", "marketplace", "remove", "divan"]],
-                    note="Codex asks you to review new hooks once: open /hooks in Codex and trust the divan hooks."),
+                    note=CODEX_TRUST),
     "antigravity": Client("antigravity", "agy",
                           add=[["plugin", "install", SOURCE_URL]],
                           remove=[["plugin", "uninstall", "divan"]],
@@ -73,7 +78,8 @@ def plan(remove: bool, only: list[str] | None) -> list[dict]:
             action = "none" if inst else "install"
         steps = c.remove if remove else c.add
         out.append({"name": n, "detected": detected, "installed": inst, "action": action,
-                    "commands": [c.cmd(*s) for s in steps] if action in ("install", "remove") else []})
+                    "commands": [c.cmd(*s) for s in steps] if action in ("install", "remove") else [],
+                    "notice": c.note})
     return out
 
 
@@ -105,6 +111,9 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
                      else "unknown" if x["installed"] is None
                      else "divan plugin installed" if x["installed"] else "divan plugin not installed")
             print(f"{x['name']}: {state}")
+            if x["installed"] and CLIENTS[x["name"]].name == "codex":
+                print("  " + CODEX_TRUST.replace("Codex keeps the divan hooks inactive until you approve them.",
+                                                 "Unless you already did, Codex keeps the divan hooks inactive until you approve them.", 1))
         return 0
     todo = [x for x in p if x["action"] in ("install", "remove")]
     for x in p:

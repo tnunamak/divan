@@ -125,3 +125,18 @@ def test_status_changes_nothing(box):
     r = box.run("--status")
     assert r.returncode == 0 and "claude: divan plugin not installed" in r.stdout
     assert not any("install" in c or " add " in c for c in box.calls())
+
+
+def test_codex_trust_warning_at_install_status_and_json(box):
+    r = box.run("-y", "--client", "codex")
+    assert "inactive until you approve them" in r.stdout and "/hooks" in r.stdout
+    (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)
+    r = box.run("--status", "--client", "codex")
+    assert "/hooks" in r.stdout and "inactive until you approve" in r.stdout
+    plan = json.loads(box.run("--json", "--client", "codex").stdout)
+    assert "/hooks" in plan["clients"][0]["notice"]
+    # not installed: no warning in status; antigravity has no trust step
+    r = box.run("--status", "--client", "antigravity")
+    assert "/hooks" not in r.stdout
+    r = box.run("-y", "--client", "antigravity")
+    assert "/hooks" not in r.stdout
