@@ -159,3 +159,33 @@ def test_remote_identity_keeps_a_non_default_port():
     # default ports and forms still match
     assert {base, n("ssh://git@github.com:22/o/r"), n("ssh://git@github.com/o/r.git/"),
             n("https://github.com/o/r"), n("https://github.com:443/o/r.git")} == {base}
+
+
+def test_https_and_ssh_are_the_same_repo_only_on_known_hosts():
+    from divan.land import normalize_url as n
+    assert n("https://github.com/o/r") == n("git@github.com:o/r.git") == n("ssh://git@GitHub.com/o/r/")
+    for host in ("gitlab.com", "bitbucket.org", "codeberg.org"):
+        assert n(f"https://{host}/o/r") == n(f"git@{host}:o/r")
+    # a self-hosted server: https and ssh can be two services
+    assert n("https://git.example.com/o/r") != n("git@git.example.com:o/r")
+    assert n("https://git.example.com/o/r.git") == n("https://GIT.example.com/o/r/")
+    # ssh forms agree with each other
+    assert n("git@git.example.com:o/r.git") == n("ssh://other@git.example.com/o/r") == n("ssh://git.example.com:22/o/r")
+    assert n("ssh://git.example.com:2222/o/r") != n("git@git.example.com:o/r")
+
+
+def test_land_refuses_https_vs_ssh_on_a_self_hosted_server_before_any_transport(world):
+    setup_repo(world, world.tmp)
+    g(world.team, "remote", "set-url", "origin", "git@git.example.com:acme/corpus.git")
+    _set_remote(world, "https://git.example.com/acme/corpus.git")
+    real = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    fake = world.tmp / "fakebin2"
+    fake.mkdir()
+    log = world.tmp / "gitcalls2"
+    (fake / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
+    (fake / "git").chmod(0o755)
+    write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
+    r = world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team",
+                  env_extra={"PATH": f"{fake}:/usr/bin:/bin"})
+    assert r.returncode != 0 and "configured" in r.stderr
+    assert not any(w in log.read_text() for w in ("ls-remote", " fetch", " push"))

@@ -139,12 +139,16 @@ def one_destination(top: Path, remote: str) -> str:
 
 
 DEFAULT_PORTS = {"ssh": "22", "https": "443", "http": "80", "git": "9418"}
+# Hosts where the ssh and https addresses of a repository are known to reach the same repository.
+# Anywhere else (a self-hosted server) they can be two different services, so they do not match.
+SAME_REPO_HOSTS = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
 
 
 def normalize_url(u: str) -> str:
-    """host[:port]/path with scheme, user and a trailing .git dropped. The port stays unless it is
-    the scheme's default, so ssh, scp-style and https forms of one repository on default ports
-    compare equal, while the same host and path on another port does not."""
+    """Identity of a git address: transport, host, port and path. The user name, a trailing .git
+    and trailing slashes do not count; host case does not count; a port that is the transport's
+    default is dropped. scp-style (user@host:path) is ssh. ssh and https count as the same only on
+    SAME_REPO_HOSTS (default ports); elsewhere the transport is part of the identity."""
     u = u.strip()
     m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/]*@)?([^/:]+)(?::(\d+))?/(.*)$", u)
     if m:
@@ -156,14 +160,15 @@ def normalize_url(u: str) -> str:
             return u.rstrip("/")
         scheme, port = "ssh", None
         host, path = m.groups()
+    host = host.lower()
     path = path.strip("/")
     if path.endswith(".git"):
         path = path[:-4]
-    if port and port != DEFAULT_PORTS.get(scheme):
-        host = f"{host.lower()}:{port}"
-    else:
-        host = host.lower()
-    return f"{host}/{path}"
+    default = not port or port == DEFAULT_PORTS.get(scheme)
+    if default and host in SAME_REPO_HOSTS and scheme in ("ssh", "https"):
+        scheme = "web"
+    where = host if default else f"{host}:{port}"
+    return f"{scheme}://{where}/{path}"
 
 
 def matches_configured(url: str, remote: str, configured: str) -> None:

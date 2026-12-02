@@ -45,7 +45,7 @@ not the folders above it.
   Review shared content yourself.
 - `divan land` publishes exactly the files you name, built on the remote
   branch. If the corpus config names a `remote`, it refuses to push to any
-  other URL; otherwise it trusts the remote git resolves. The branch is the corpus's
+  other address (transport, host, port and path; ssh and https are treated as the same repository only on github.com, gitlab.com, bitbucket.org and codeberg.org); otherwise it trusts the remote git resolves. The branch is the corpus's
   `branch` or the remote's default, never the local upstream setting. It builds its commit
   directly, so the repo's commit hooks do not run.
 - The plugin hooks (`divan hook`) run on every tool call of your agent. They
