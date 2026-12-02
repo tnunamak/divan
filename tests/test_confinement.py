@@ -159,13 +159,13 @@ def test_land_rejects_globs_directories_and_missing(world):
 
 
 def test_land_uses_literal_pathspecs(world):
-    repo_with_remote(world)
+    bare = repo_with_remote(world)
     write(world.team / "notes" / "a.md", GOOD)
     write(world.team / "notes" / "[ab].md", GOOD)
     r = world.run("land", str(world.team / "notes" / "[ab].md"), "-m", "lit", "--profile", "team")
     assert r.returncode == 0, r.stderr
-    assert git(world.team, "show", "--name-only", "--format=", "HEAD").split("\n")[0] == "notes/[ab].md"
-    assert "notes/a.md" not in git(world.team, "ls-files")
+    assert git(bare, "show", "--name-only", "--format=", "main").split("\n")[0] == "notes/[ab].md"
+    assert "notes/a.md" not in git(bare, "ls-tree", "-r", "--name-only", "main")
 
 
 def commit(repo, msg):
@@ -181,7 +181,7 @@ def test_land_publishes_only_its_own_commit_not_other_local_ones(world):
     r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
     assert r.returncode == 0, r.stderr
     assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
-    assert "left alone" in r.stderr
+    assert "git pull" in r.stderr
     assert git(world.team, "log", "--format=%s", "-1") == "local only\n"  # local branch untouched
 
 
@@ -239,7 +239,7 @@ def test_destination_moving_rebuilds_on_the_new_tip(world, monkeypatch):
 
 
 def test_land_commits_the_bytes_check_inspected(world, monkeypatch):
-    repo_with_remote(world)
+    bare = repo_with_remote(world)
     f = world.team / "notes" / "race.md"
     write(f, GOOD)
     import divan.land as L
@@ -254,7 +254,7 @@ def test_land_commits_the_bytes_check_inspected(world, monkeypatch):
         monkeypatch.setenv(k, v)
     ctx = load_context("team", None)
     land(ctx, [str(f)], "race", log=lambda s: None)
-    assert git(world.team, "show", "HEAD:notes/race.md") == GOOD
+    assert git(bare, "show", "main:notes/race.md") == GOOD
 
 
 # ---- P2: path arguments must stay inside the corpus --------------------------------------
@@ -283,3 +283,75 @@ def test_check_expands_directories_and_files(world):
     os.symlink("deep", world.team / "linked")
     d = jq(world.run("check", "linked", "--profile", "team", "--json", "--explain"))
     assert len(d["explain"]) == 2
+
+
+# ---- third review: lost updates, untouched worktree, one destination ----------------------
+
+def clone(world, bare, name):
+    d = world.tmp / name
+    subprocess.run(["git", "clone", "-q", str(bare), str(d)], check=True)
+    return d
+
+
+def test_second_land_on_the_same_note_conflicts_and_keeps_the_first_edit(world, tmp_path):
+    bare = repo_with_remote(world)
+    a, b = clone(world, bare, "ca"), clone(world, bare, "cb")
+    cfg = tmp_path / "two.toml"
+    cfg.write_text(f'[corpora.ra]\npath = "{a}"\n[corpora.rb]\npath = "{b}"\n'
+                   '[profiles.pa]\ncorpora = ["ra"]\n[profiles.pb]\ncorpora = ["rb"]\n')
+    env = {"DIVAN_CONFIG": str(cfg)}
+    note = "notes/retry.md"
+    (a / note).write_text("---\ntitle: A edit\nstatus: draft\n---\nA's change\n")
+    (b / note).write_text("---\ntitle: B edit\nstatus: draft\n---\nB's change\n")
+    ra = world.run("land", str(a / note), "-m", "a", "--profile", "pa", env_extra=env)
+    assert ra.returncode == 0, ra.stderr
+    rb = world.run("land", str(b / note), "-m", "b", "--profile", "pb", env_extra=env)
+    assert rb.returncode == 2 and "conflict" in rb.stderr and note in rb.stderr
+    assert "A's change" in git(bare, "show", f"main:{note}")
+    assert git(bare, "log", "--format=%s", "main").split() == ["a", "init"]
+
+
+def test_landing_the_same_bytes_someone_already_landed_is_not_a_conflict(world, tmp_path):
+    bare = repo_with_remote(world)
+    a, b = clone(world, bare, "ca"), clone(world, bare, "cb")
+    cfg = tmp_path / "two.toml"
+    cfg.write_text(f'[corpora.ra]\npath = "{a}"\n[corpora.rb]\npath = "{b}"\n'
+                   '[profiles.pa]\ncorpora = ["ra"]\n[profiles.pb]\ncorpora = ["rb"]\n')
+    env = {"DIVAN_CONFIG": str(cfg)}
+    for d, p in ((a, "pa"), (b, "pb")):
+        (d / "notes" / "retry.md").write_text("---\ntitle: Same\nstatus: draft\n---\nsame\n")
+        assert world.run("land", str(d / "notes" / "retry.md"), "-m", p, "--profile", p, env_extra=env).returncode == 0
+
+
+def test_land_leaves_local_files_untouched_and_reports_the_sha(world):
+    bare = repo_with_remote(world)
+    other = clone(world, bare, "other3")
+    write(other / "theirs.md", "t\n")
+    commit(other, "theirs")
+    git(other, "push", "-q")
+    write(world.team / "notes" / "g.md", GOOD)
+    write(world.team / "notes" / "dirty.md", "unsaved edit\n")
+    before = {p: p.read_bytes() for p in world.team.rglob("*") if p.is_file() and ".git" not in p.parts}
+    head = git(world.team, "rev-parse", "HEAD")
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    after = {p: p.read_bytes() for p in world.team.rglob("*") if p.is_file() and ".git" not in p.parts}
+    assert after == before and git(world.team, "rev-parse", "HEAD") == head
+    assert git(bare, "rev-parse", "main").strip() in r.stderr and "git pull" in r.stderr
+
+
+def test_land_refuses_when_push_url_differs_from_fetch_url(world):
+    bare = repo_with_remote(world)
+    mirror = world.tmp / "mirror.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(bare), str(mirror)], check=True)
+    git(world.team, "config", "remote.origin.pushurl", str(mirror))
+    write(world.team / "notes" / "g.md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 2 and "one destination" in r.stderr
+    assert git(bare, "log", "--format=%s", "main").split() == ["init"]
+    assert git(mirror, "log", "--format=%s", "main").split() == ["init"]
+    # pushInsteadOf is applied too
+    git(world.team, "config", "--unset", "remote.origin.pushurl")
+    git(world.team, "config", f"url.{mirror}.pushInsteadOf", str(bare))
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 2 and "one destination" in r.stderr

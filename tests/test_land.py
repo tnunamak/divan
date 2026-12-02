@@ -32,11 +32,14 @@ def test_land_commits_only_named_files_and_survives_race(world):
     g(world.team, "add", "staged.md")
     r = world.run("land", str(world.team / "notes" / "new1.md"), "-m", "add n1", "--profile", "team")
     assert r.returncode == 0, r.stderr
-    assert g(world.team, "show", "--name-only", "--format=", "HEAD").split() == ["notes/new1.md"]
+    assert g(bare, "show", "--name-only", "--format=", "main").split() == ["notes/new1.md"]
     assert "notes/unrelated.md" not in g(world.team, "ls-files")
     assert "staged.md" in g(world.team, "diff", "--cached", "--name-only")  # still staged, not committed
     assert g(bare, "log", "--format=%s", "main").split("\n")[0] == "add n1"
-    assert "elsewhere.md" in g(world.team, "ls-files")
+    assert "elsewhere.md" not in g(world.team, "ls-files")  # local branch is not moved by land
+    sha = g(bare, "rev-parse", "main").strip()
+    assert sha in r.stderr  # the pushed SHA is reported
+    assert (world.team / "notes" / "new1.md").read_text().startswith("---\ntitle: N1")
 
 
 def test_land_refuses_shared_corpus_with_errors(world):

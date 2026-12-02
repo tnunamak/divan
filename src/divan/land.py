@@ -78,25 +78,24 @@ def fetch_tip(top: Path, remote: str, branch: str) -> str:
         git(top, "update-ref", "-d", tmp, check=False)
 
 
-def fast_forward_local(top: Path, branch: str, old: str, cand: str, own: list[str], log) -> bool:
-    """Move the local branch from `old` to `cand` and bring the working tree along, but only when
-    that is a true fast-forward that cannot disturb uncommitted work. Otherwise leave it alone."""
-    if git(top, "merge-base", "--is-ancestor", old, cand, check=False).returncode != 0:
-        return False
-    raw = git(top, "diff", "--name-status", "--no-renames", "-z", old, cand).stdout.split("\0")
-    others = [(raw[i], raw[i + 1]) for i in range(0, len(raw) - 1, 2) if raw[i + 1] not in own]
-    for _, p in others:
-        if git(top, "status", "--porcelain", "--", p).stdout.strip():
-            return False
-    if git(top, "update-ref", f"refs/heads/{branch}", cand, old, check=False).returncode != 0:
-        return False
-    git(top, "reset", "-q", cand, "--", *own, check=False)  # index only; the files already hold these bytes
-    for st, p in others:
-        if st == "D":
-            git(top, "rm", "-q", "--", p, check=False)
-        else:
-            git(top, "checkout", cand, "--", p, check=False)
-    return True
+def hash_blob(top: Path, data: bytes) -> str:
+    return subprocess.run(["git", "-C", str(top), "hash-object", "--stdin"], input=data,
+                          capture_output=True, check=True).stdout.decode().strip()
+
+
+def blob_at(top: Path, rev: str | None, path: str) -> str | None:
+    if not rev:
+        return None
+    r = git(top, "rev-parse", "-q", "--verify", f"{rev}:{path}", check=False)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def one_destination(top: Path, remote: str) -> None:
+    fetch = git(top, "remote", "get-url", remote).stdout.strip()
+    push = git(top, "remote", "get-url", "--push", remote).stdout.strip()
+    if fetch != push:
+        raise ConfigError(f"remote '{remote}' fetches from {fetch} but pushes to {push}; "
+                          "land needs one destination for fetch and push")
 
 
 def _before_push(top: Path, candidate: str) -> None:
@@ -142,9 +141,19 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
         if branch == "HEAD":
             raise ConfigError(f"{c.name}: detached HEAD; check out a branch first")
         remote, dbranch = destination(top, branch)
-        last = ""
+        one_destination(top, remote)
+        last, base = "", None
         for attempt in range(retries + 1):
             tip = fetch_tip(top, remote, dbranch)
+            if attempt == 0:  # the commit your copy of each note was based on
+                mb = git(top, "merge-base", head, tip, check=False) if head else None
+                base = mb.stdout.strip() if mb is not None and mb.returncode == 0 else None
+            for rel_top, (blob, _) in blobs.items():
+                theirs = blob_at(top, tip, rel_top)
+                if theirs != blob_at(top, base, rel_top) and theirs != hash_blob(top, blob):
+                    raise ConfigError(
+                        f"{c.name}: conflict on {rel_top}: it changed on {remote}/{dbranch} after your copy "
+                        "was made. Run git pull and redo your change on top of it; nothing was pushed")
             # the candidate sits on the destination tip: only your checked files differ from it
             cand = build_commit(top, tip, blobs, message)
             if cand is None:
@@ -155,14 +164,9 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             _before_push(top, cand)
             ps = git(top, "push", remote, f"{cand}:refs/heads/{dbranch}", check=False)  # this SHA, never HEAD
             if ps.returncode == 0:
-                moved = (branch == dbranch and head is not None
-                         and fast_forward_local(top, branch, head, cand, own, log))
-                if moved:
-                    git(top, "update-ref", f"refs/remotes/{remote}/{dbranch}", cand, check=False)
-                    log(f"{c.name}: landed {cand[:10]} on {remote}/{dbranch}")
-                else:
-                    log(f"{c.name}: landed {cand[:10]} on {remote}/{dbranch}; the local branch was left "
-                        "alone (it has other commits or changes); run git pull when ready")
+                log(f"{c.name}: landed {cand} on {remote}/{dbranch}. Your local files were not touched; "
+                    "run git pull to bring the local branch up to date (if git pull complains that a "
+                    "landed new file is untracked, run git add on it first: its content already matches)")
                 shas.append(cand)
                 break
             last = ps.stderr.strip()
