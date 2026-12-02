@@ -32,6 +32,11 @@ severity = "error"
 [[collections]]
 name = "everything"
 path = "**/*.md"
+[check]
+private_corpora = ["private"]
+[check.severity]
+local-path = "error"
+private-ip = "error"
 ''')
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'''[corpora.private]

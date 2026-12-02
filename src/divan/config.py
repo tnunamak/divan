@@ -10,6 +10,9 @@ DEFAULT_CONFIG = "~/.config/divan/config.toml"
 DEFAULT_CACHE = "~/.cache/divan"
 
 
+LEAK_RULES = ("local-path", "private-ip", "email", "secret", "private-corpus-link")
+
+
 class ConfigError(Exception):
     pass
 
@@ -68,6 +71,8 @@ class CorpusConfig:
     name: str | None = None
     shared: bool = False
     allow_emails: list[str] = field(default_factory=list)
+    private_corpora: list[str] = field(default_factory=list)
+    severity: dict[str, str] = field(default_factory=dict)
     collections: list[Collection] = field(default_factory=list)
     fingerprint: str = ""
 
@@ -105,7 +110,14 @@ def load_corpus_config(root: Path) -> CorpusConfig:
     corpus = data.get("corpus", {})
     cc.name = corpus.get("name")
     cc.shared = bool(corpus.get("shared", False))
-    cc.allow_emails = _list(data.get("check", {}).get("allow_emails"), "[check] allow_emails")
+    chk = data.get("check", {})
+    cc.allow_emails = _list(chk.get("allow_emails"), "[check] allow_emails")
+    cc.private_corpora = _list(chk.get("private_corpora"), "[check] private_corpora")
+    for rule, lvl in chk.get("severity", {}).items():
+        if rule not in LEAK_RULES or lvl not in ("error", "warn", "off"):
+            raise ConfigError(f"{p}: [check.severity] {rule} = {lvl!r}: rule must be one of "
+                              f"{', '.join(LEAK_RULES)}; level error, warn or off")
+        cc.severity[rule] = lvl
     for i, c in enumerate(data.get("collections", [])):
         if "name" not in c or "path" not in c:
             raise ConfigError(f"{p}: collection #{i + 1} needs name and path")
