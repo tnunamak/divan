@@ -98,7 +98,7 @@ def one_destination(top: Path, remote: str) -> None:
     """A push must have exactly one receiver, and it must be the place we fetched from.
     (URLs are not printed: they can carry credentials.)"""
     fetch = git(top, "remote", "get-url", remote).stdout.strip()
-    pushes = git(top, "remote", "get-url", "--push", "--all", remote).stdout.split()
+    pushes = git(top, "remote", "get-url", "--push", "--all", remote).stdout.splitlines()
     if len(pushes) != 1:
         raise ConfigError(f"remote '{remote}' has more than one push URL; "
                           "land needs one destination for fetch and push")

@@ -423,3 +423,16 @@ def test_mode_only_change_upstream_is_a_conflict(world):
     r = world.run("land", str(world.team / "notes" / "retry.md"), "-m", "edit", "--profile", "team")
     assert r.returncode == 2 and "conflict" in r.stderr
     assert git(bare, "log", "--format=%s", "main").split() == ["chmod", "init"]
+
+
+def test_one_push_url_with_a_space_in_its_path_is_accepted(world):
+    bare = world.tmp / "my remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(world.team, "init", "-q", "-b", "main")
+    commit(world.team, "init")
+    git(world.team, "remote", "add", "origin", str(bare))
+    git(world.team, "push", "-q", "-u", "origin", "main")
+    write(world.team / "notes" / "g.md", GOOD)
+    r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
