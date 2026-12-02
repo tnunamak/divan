@@ -312,3 +312,12 @@ def test_a_second_setup_gives_up_after_the_lock_timeout(box, tmp_path):
                            env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 2 and "another divan process" in r.stderr
     assert not any("install" in c or " add " in c for c in box.calls())
+
+
+def test_setup_makes_an_old_open_state_folder_private(box, tmp_path):
+    d = tmp_path / ".local" / "state" / "divan" / "hooks"
+    d.mkdir(parents=True)
+    d.chmod(0o775)
+    r = box.run("-y")
+    assert r.returncode == 0, r.stderr
+    assert "Made" in r.stdout and (d.stat().st_mode & 0o777) == 0o700

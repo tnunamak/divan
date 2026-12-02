@@ -222,6 +222,11 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
                 print("  " + CODEX_TRUST.replace("Codex keeps the divan hooks inactive until you approve them.",
                                                  "Unless you already did, Codex keeps the divan hooks inactive until you approve them.", 1))
         return 0
+    if not remove:
+        from .hooks import state_dir_check
+        msg = state_dir_check(fix=True)
+        if msg:
+            print(msg)
     todo = [x for x in p if x["action"] in ("install", "remove")]
     for x in p:
         if x["action"] == "skip":

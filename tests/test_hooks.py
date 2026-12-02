@@ -439,6 +439,31 @@ def test_group_writable_state_dir_is_refused(state):
     assert list(d.iterdir()) == []
 
 
+def test_open_state_dir_is_reported_then_fixed(state):
+    d = state / "state" / "divan" / "hooks"
+    d.mkdir(parents=True)
+    d.chmod(0o775)
+    assert "others can write" in hooks.state_dir_check(fix=False)
+    assert (d.stat().st_mode & 0o777) == 0o775
+    r = subprocess.run([sys.executable, "-m", "divan", "agent", "config"], capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert "WARNING: divan hooks cannot use" in r.stdout and (d.stat().st_mode & 0o777) == 0o775
+    assert "private" in hooks.state_dir_check(fix=True)
+    assert (d.stat().st_mode & 0o777) == 0o700
+    assert hooks.state_dir_check(fix=True) is None
+    assert go("claude", "PreToolUse", sid="fx", **web("claude")) is not None
+
+
+def test_state_dir_check_does_not_follow_a_link(state):
+    real = state / "elsewhere"
+    real.mkdir()
+    real.chmod(0o775)
+    (state / "state" / "divan").mkdir(parents=True)
+    (state / "state" / "divan" / "hooks").symlink_to(real)
+    assert "not a readable folder" in hooks.state_dir_check(fix=True)
+    assert (real.stat().st_mode & 0o777) == 0o775
+
+
 def test_state_dir_created_by_divan_is_private(state):
     go("claude", "PostToolUse", sid="pr", **web("claude"))
     assert ((state / "state" / "divan" / "hooks").stat().st_mode & 0o777) == 0o700

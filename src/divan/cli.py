@@ -292,15 +292,20 @@ def cmd_agent_setup(ctx, a):
 
 def cmd_agent_config(ctx, a):
     from . import settings
+    from .hooks import state_dir_check
     eff = settings.effective()
+    problem = state_dir_check(fix=False)
     if a.json:
         _emit({"config": str(settings.config_path()),
-               "settings": {k: {"value": v, "source": src} for k, (v, src) in eff.items()}})
+               "settings": {k: {"value": v, "source": src} for k, (v, src) in eff.items()},
+               "state_problem": problem})
         return 0
     print(f"config: {settings.config_path()}   (DIVAN_AGENT=off turns every hook off)")
     for k, (v, src) in eff.items():
         shown = ("on" if v else "off") if isinstance(v, bool) else (v if v != "" else '""')
         print(f"{k:17} {shown:11} {src:9} {settings.SPEC[k][2]}")
+    if problem:
+        print("WARNING: " + problem)
     return 0
 
 

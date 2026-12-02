@@ -112,6 +112,35 @@ class State:
         return True
 
 
+def state_dir_check(fix: bool) -> str | None:
+    """Hooks refuse a state folder that others may write to, and then never deny or block.
+    Early divan versions created it with the umask's mode (often 0775). Returns None when the
+    folder is missing or usable, else one line for the user. With `fix`, a folder you own is
+    made 0700 first (through an O_NOFOLLOW descriptor, so a swapped-in link is not followed)."""
+    d = state_dir()
+    try:
+        fd = os.open(d, privdir.DIR_FLAGS)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return f"divan hooks cannot use {d}: it is not a readable folder, so they never deny or block."
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid():
+            return f"divan hooks cannot use {d}: another user owns it, so they never deny or block."
+        if not st.st_mode & 0o022:
+            return None
+        if fix:
+            os.fchmod(fd, 0o700)
+            return f"Made {d} private (0700); divan hooks refuse a folder others can write to."
+        return (f"divan hooks cannot use {d}: others can write to it, so they never deny or block. "
+                "Fix: divan agent setup (or chmod 700 the folder).")
+    except OSError as e:
+        return f"divan hooks cannot use {d}: {e.strerror}."
+    finally:
+        os.close(fd)
+
+
 def prune(now: float | None = None) -> None:
     """Delete old regular files that carry divan's own marker names; nothing else."""
     now = now or time.time()

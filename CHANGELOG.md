@@ -10,6 +10,7 @@ All notable changes to divan are recorded here. The format follows
 ### Fixed
 
 - In Codex, a web search now counts as web research. Codex names its web tool `webrun`, which divan did not recognize, so Codex sessions got no "search your notes first" prompt, no reminder to save findings and no end-of-session check.
+- If divan's hook state folder can be written by other users (early divan versions created it that way when the umask allowed group write), the hooks refuse it and then never ask the agent to search first or stop it at the end. `divan agent config` now warns about this, and `divan agent setup` makes the folder private (0700) when you own it.
 
 ## 0.2.1 - 2026-12-02
 
