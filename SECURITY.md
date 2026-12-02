@@ -33,6 +33,16 @@ happened.
 - `divan land` publishes exactly the files you name, built on the remote
   branch, but it trusts the remote you configured. It builds its commit
   directly, so the repo's commit hooks do not run.
+- The plugin hooks (`divan hook`) run on every tool call of your agent. They
+  read the hook JSON from stdin, write small per-session state files under
+  `$XDG_STATE_HOME/divan` (pruned after 14 days), and make no network calls.
+  They deny the first web search of a session once and block the first stop
+  after unsaved research once; they never block twice and always exit 0, so a
+  bug in them cannot trap your agent. Each behaviour can be softened or turned
+  off in the `[agent]` config table, or all at once with `DIVAN_AGENT=off`. They do not read note content.
+  `divan agent setup` only runs each agent's own plugin commands; it does not
+  edit agent settings files. Codex requires you to trust new hooks before they
+  run.
 - divan never sends note content over the network. Only `git` talks to remotes.
 
 ## Scope

@@ -18,35 +18,56 @@ divan check --path .
 
 ## Set up your agent
 
-An agent can follow these steps by itself. Ask the user where their notes live (or where to create them); do not assume a path.
+Three commands give your coding agent the habit of searching before it researches and saving what it learns:
 
-1. Install divan (see above) and check `divan --help` runs.
-2. Register a corpus. A corpus is a git repo of markdown files. Use the user's existing notes repo, or create one: `git init <dir>`. Write `~/.config/divan/config.toml` (or the path in `DIVAN_CONFIG`):
+```
+uv tool install git+https://github.com/tnunamak/divan   # 1. install divan
+divan join https://github.com/<owner>/<knowledge-repo>   # 2. clone a knowledge base and register it
+divan agent setup                                        # 3. install the plugin into Claude Code, Codex and Antigravity
+```
 
-   ```toml
-   [corpora.notes]
-   path = "<the user's notes directory>"
+`divan join <git-url> [--path P] [--name N] [--author A]` clones the repo (to `~/divan/<name>` unless you pass `--path`), adds it to `~/.config/divan/config.toml` without reformatting your file, adds it to `[profiles.default]` if you have that profile, and sets `[vars] author` if you pass `--author` and have none. Running it again changes nothing. To start your own knowledge base, `git init` a folder and register it by hand (see Config).
 
-   [profiles.default]
-   corpora = ["notes"]
-   write = "notes"
-   ```
+`divan agent setup` finds Claude Code, Codex and Antigravity and runs each one's own plugin commands, which you can also run yourself:
 
-   Run `divan corpora` to confirm.
-3. Install the skill into the user's agent harness. Print it with `divan skill` and save it where the harness reads skills, for example:
+```
+claude plugin marketplace add tnunamak/divan && claude plugin install divan@divan
+codex plugin marketplace add tnunamak/divan && codex plugin add divan@divan
+agy plugin install https://github.com/tnunamak/divan
+```
 
-   ```
-   mkdir -p ~/.claude/skills/divan && divan skill > ~/.claude/skills/divan/SKILL.md   # Claude Code
-   mkdir -p ~/.codex/skills/divan && divan skill > ~/.codex/skills/divan/SKILL.md     # Codex
-   ```
+Flags: `--status` (show what is installed), `--json` (print the plan, change nothing), `--client claude|codex|antigravity`, `-y` (do not ask), `--remove`. divan never edits an agent's settings files. Codex asks you to review the new hooks once: open `/hooks` in Codex and trust them. For other agents, `npx skills add tnunamak/divan -g` installs the skill alone.
 
-4. Add a standing rule to the user's always-on agent instructions (for example `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`):
+The plugin brings the skill and five hooks (four in Antigravity, which has no pre-compaction event). The hooks call `divan hook <agent> <event>` and do nothing if `divan` is not on PATH:
 
-   ```
-   Before researching a topic, search with `divan find "<query>"`. Save durable findings with `divan new` and `divan land`.
-   ```
+- Session start: a short reminder to search first, save after, and the corpora you can see (`divan guide <corpus>` before writing).
+- The first web search of a session is turned back once with "run `divan find` first"; every later call is allowed.
+- After web research, a one-time reminder to save. If research happened and nothing was landed, the agent is asked once, before compaction and before stopping, to save it with `divan new` + `divan land` or say why nothing is durable.
 
-5. Try it: `divan new --title "First note"`, edit the file, then `divan land <file> -m "add first note"` (needs a git remote; without one it commits locally).
+Codex's built-in web search does not run hooks, so for Codex the check happens when the agent stops, not before the search. Antigravity's hooks can deny a tool call or keep the agent going at stop, but cannot add a note after a tool call, so it gets no after-research reminder.
+
+### Customise or turn off
+
+Every behaviour can be changed without editing code. Settings live in an `[agent]` table in `~/.config/divan/config.toml`; hooks read them on every call, so changes apply at once.
+
+```
+divan agent config                      # effective settings, and where each came from
+divan agent set search_first remind     # change one; the rest of your file is left as it is
+DIVAN_AGENT=off claude                  # turn every hook off for one process
+divan agent setup --remove              # full uninstall
+```
+
+| Setting | Values (default first) | What it does |
+| --- | --- | --- |
+| `enabled` | `true`, `false` | Master switch for every hook. |
+| `session_note` | `true`, `false` | The short note at session start. |
+| `search_first` | `"deny-once"`, `"remind"`, `"off"` | First web search before `divan find`: deny it once, only remind, or do nothing. |
+| `capture_reminder` | `true`, `false` | Remind to save after the first web research. |
+| `compact_reminder` | `true`, `false` | Before compaction, remind to save unsaved research. |
+| `stop_gate` | `"block-once"`, `"remind"`, `"off"` | Unsaved research at stop: block once, only show a note, or do nothing. |
+| `note_extra` | text or a file path | Appended to the session note, so a team or person can add their own rule. A relative path is read from the config's folder; at most 800 characters are used. |
+
+`DIVAN_AGENT=off` beats the config file. Every deny or block message ends with the one command that softens it, for example `To change this: divan agent set search_first remind (or off)`. With `stop_gate = "remind"`, Claude Code and Codex show you a note instead of blocking; Antigravity has no way to show one, so it behaves as `off`. An invalid value in the file is ignored (the default applies) and shown by `divan agent config`.
 
 ## Config
 
@@ -79,6 +100,7 @@ A profile opens only its own corpora's paths and index files (`~/.cache/divan/<c
 ```toml
 [corpus]
 shared = true            # turns on the strict leak checks in `divan check`
+guide = "docs/WRITING.md"   # what `divan guide` prints (default: AGENTS.md, CLAUDE.md, README.md)
 
 [[collections]]
 name = "findings"
@@ -109,7 +131,12 @@ Undeclared files belong to no collection and stay searchable.
 - `divan new --title T [--corpus C] [--collection X] [--dir SUB] [--var key=value]` create an entry; refuses to overwrite; prints the path.
 - `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
-- `divan list [--corpus C] [--collection X] [--where key=value] [--fields a,b] [--json]` replaces hand-kept index files.
+- `divan list [--corpus C] [--collection X] [--where key=value] [--since 7d] [--fields a,b] [--json]` replaces hand-kept index files. `--since 7d|2w|3m` keeps entries dated that recently (frontmatter `date`, `updated` or `created`, else file mtime).
+- `divan join URL [--path P] [--name N] [--author A]` clone a knowledge-base repo and register it (see Set up your agent).
+- `divan agent setup [--status] [--json] [--client C] [-y] [--remove]` install the plugin into Claude Code, Codex and Antigravity through their own CLIs.
+- `divan agent config [--json]` and `divan agent set KEY VALUE` show and change the hook settings (see Customise or turn off).
+- `divan guide [CORPUS]` print the corpus guide (how to write to it): `[corpus] guide = "..."` in its `divan.toml`, else `AGENTS.md`, `CLAUDE.md`, `README.md`. `divan new` ends with a line pointing at it.
+- `divan hook AGENT EVENT` the hook entry point the plugin calls; reads JSON on stdin.
 - `divan skill` prints the agent skill (SKILL.md) for installing into an agent harness.
 - `divan corpora` the active profile, corpora, collections and index freshness.
 

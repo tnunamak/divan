@@ -7,6 +7,14 @@ All notable changes to divan are recorded here. The format follows
 
 ### Added
 
+- Plugin for Claude Code and Codex (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`): the skill plus five hooks. The skill now lives only at `skills/divan/SKILL.md`; `divan skill` prints the packaged symlink of it.
+- `divan hook <agent> <event>`: session-start reminder, a one-time deny of the first web search until `divan find` has run, a save reminder after web research, and a one-time block at stop (and a reminder before compaction) when research happened and nothing was landed. No network; per-session state under the XDG state dir, pruned after 14 days; always exits 0. Codex's built-in web search skips hooks, so for Codex it is detected at stop from the rollout file.
+- `divan agent setup` (`--status`, `--json`, `--client`, `-y`, `--remove`): installs the plugin through each agent's own CLI (Claude Code, Codex, Antigravity); never edits agent settings.
+- Antigravity plugin (`.antigravity-plugin/`, root `hooks.json`): the skill plus SessionStart, PreToolUse (`search_web`, `read_url_content`), PostToolUse and Stop hooks.
+- `[agent]` settings in the user config (`enabled`, `session_note`, `search_first`, `capture_reminder`, `compact_reminder`, `stop_gate`, `note_extra`), `divan agent config`, `divan agent set KEY VALUE` (edits the file in place and keeps the rest of it), and `DIVAN_AGENT=off`. Deny and block messages say how to soften them.
+- `divan join <git-url> [--path] [--name] [--author]`: clone and register a corpus, preserving the config's formatting.
+- `divan guide [corpus]` and `[corpus] guide` in `divan.toml`; `divan new` points at the guide.
+- `divan list --since 7d`.
 - A collection can say what `divan new` creates: `filename` (default `{slug}.md`) and a `dir` folder pattern, with `{slug}`, `{date}`, `{title}` and your own placeholders from `--var key=value` or a `[vars]` table in the user config. Templates use the same names as `{{name}}`. This covers folder-per-item corpora such as `<person>/<date>-<topic>/TAKEAWAYS.md`.
 
 ## 0.1.0
