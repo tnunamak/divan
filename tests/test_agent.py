@@ -216,19 +216,42 @@ def test_two_setups_racing_on_one_ledger_keep_every_record(box, tmp_path):
     assert {c: sorted(v) for c, v in rec.items()} == {c: sorted(f"k{i}" for i in range(40)) for c in ("c1", "c2", "c3")}
 
 
-def test_unwritable_ledger_warns_and_does_not_fail_the_install(box, tmp_path):
+def test_a_state_folder_that_cannot_be_locked_stops_setup_before_any_cli_call(box, tmp_path):
     blocked = tmp_path / "ro"
     blocked.write_text("a file where the state folder should be")
     r = box.run("-y", "--client", "claude", extra={"XDG_STATE_HOME": str(blocked)})
+    assert r.returncode == 2
+    assert "divan could not lock its state folder" in r.stderr and "nothing was changed" in r.stderr
+    assert str(blocked / "divan") in r.stderr
+    assert not any("install" in c or " add " in c or "remove" in c for c in box.calls())
+
+
+def test_lock_failure_also_stops_remove(box, tmp_path):
+    state = tmp_path / "st4" / "divan"
+    state.mkdir(parents=True)
+    (state / "agent-setup.json").write_text(json.dumps({"claude": ["marketplace", "plugin"]}))
+    (state / "agent-setup.json.lock").mkdir()      # opening the lock file fails with an OSError
+    box.listing.write_text(json.dumps([{"id": "divan@divan"}]))
+    r = box.run("-y", "--remove", "--client", "claude", extra={"XDG_STATE_HOME": str(tmp_path / "st4")})
+    assert r.returncode == 2 and "could not lock its state folder" in r.stderr
+    assert not any("uninstall" in c or "remove" in c for c in box.calls())
+
+
+def test_an_unwritable_ledger_file_warns_but_the_install_goes_ahead(box, tmp_path):
+    state = tmp_path / "st2" / "divan"
+    state.mkdir(parents=True)
+    (state / "agent-setup.json").mkdir()          # the lock works; saving the record cannot
+    r = box.run("-y", "--client", "claude", extra={"XDG_STATE_HOME": str(tmp_path / "st2")})
     assert r.returncode == 0, r.stderr
     assert "divan could not record that it installed claude marketplace; `--remove` will leave it" in r.stderr
     assert "claude plugin install divan@divan" in box.calls()
 
 
-def test_a_failed_install_still_exits_nonzero_with_an_unwritable_ledger(box, tmp_path):
-    blocked = tmp_path / "ro2"
-    blocked.write_text("x")
-    r = box.run("-y", "--client", "claude", extra={"XDG_STATE_HOME": str(blocked), "STUB_FAIL": "plugin install"})
+def test_a_failed_install_exits_nonzero_even_when_the_record_cannot_be_saved(box, tmp_path):
+    state = tmp_path / "st3" / "divan"
+    state.mkdir(parents=True)
+    (state / "agent-setup.json").mkdir()
+    r = box.run("-y", "--client", "claude", extra={"XDG_STATE_HOME": str(tmp_path / "st3"), "STUB_FAIL": "plugin install"})
     assert r.returncode == 1
 
 

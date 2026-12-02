@@ -185,14 +185,14 @@ def _run(cmd: list[str], client: str) -> tuple[bool, bool]:
 
 @contextlib.contextmanager
 def _setup_lock(timeout: float):
-    """The run-wide ledger lock. If the state folder cannot be used at all, run without it: ledger
-    writes then warn (see setup) but the install still goes ahead. A timeout is an error."""
+    """The run-wide ledger lock. If it cannot be taken, stop before any agent CLI call: setup never
+    acts (and never writes the record as if it held the lock) without it. A timeout is an error too."""
     cm = locked(owned_path(), timeout=timeout)
     try:
         cm.__enter__()
-    except OSError:
-        yield
-        return
+    except OSError as e:
+        raise ConfigError(f"divan could not lock its state folder {owned_path().parent}: {e}; "
+                          "nothing was changed") from e
     try:
         yield
     finally:
