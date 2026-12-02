@@ -14,6 +14,19 @@ def write(p: Path, text: str):
     p.write_text(text, encoding="utf-8")
 
 
+def minimal_env(home: Path, **extra: str) -> dict[str, str]:
+    """A stripped subprocess environment that still runs Python and git on Windows."""
+    if os.name == "nt":
+        env = {k: v for k, v in os.environ.items()
+               if k.upper() in {"SYSTEMROOT", "COMSPEC", "WINDIR", "PATHEXT", "TEMP", "TMP", "PATH"}}
+        env["HOME"] = str(home)
+        env["USERPROFILE"] = str(home)
+    else:
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+    env.update(extra)
+    return env
+
+
 @pytest.fixture
 def world(tmp_path):
     priv, team = tmp_path / "private", tmp_path / "team"
@@ -40,9 +53,9 @@ private-ip = "error"
 ''')
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'''[corpora.private]
-path = "{priv}"
+path = {json.dumps(str(priv))}
 [corpora.team]
-path = "{team}"
+path = {json.dumps(str(team))}
 [profiles.default]
 corpora = ["private", "team"]
 write = "private"

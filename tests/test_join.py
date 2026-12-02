@@ -150,7 +150,7 @@ def test_clone_is_limited_at_the_git_level_and_ignores_global_hooks(tmp_path, wo
     (hooks / "post-checkout").write_text(f"#!/bin/sh\ntouch {marker}\n")
     (hooks / "post-checkout").chmod(0o755)
     gcfg = tmp_path / "gitconfig"
-    gcfg.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    gcfg.write_text(f"[core]\n\thooksPath = {hooks.as_posix()}\n")
     r = world.run("join", "--allow-local", str(remote), "--path", str(tmp_path / "c"), "--name", "hk",
                   env_extra={"GIT_CONFIG_GLOBAL": str(gcfg)})
     assert r.returncode == 0, r.stderr
@@ -161,16 +161,16 @@ def test_checkout_does_not_run_filters_from_the_users_global_config(tmp_path, wo
     src = tmp_path / "filter-src"
     write(src / ".gitattributes", "* filter=evil\n")
     write(src / "notes" / "a.md", "---\ntitle: A\n---\nbody\n")
-    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com", "PATH": "/usr/bin:/bin"}
+    env = {**world.env, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
     for cmd in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "init"]):
         subprocess.run(["git", *cmd], cwd=src, check=True, env=env)
     marker = tmp_path / "filter-ran"
     gcfg = tmp_path / "gitconfig"
     smudge = tmp_path / "smudge.sh"
-    smudge.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    smudge.write_text(f"#!/bin/sh\ntouch {marker.as_posix()}\ncat\n")
     smudge.chmod(0o755)
-    gcfg.write_text(f'[filter "evil"]\n\tsmudge = {smudge}\n\tclean = cat\n')
+    gcfg.write_text(f'[filter "evil"]\n\tsmudge = {smudge.as_posix()}\n\tclean = cat\n')
     genv = {**env, "GIT_CONFIG_GLOBAL": str(gcfg)}
     # positive control: a plain checkout with that config does run the filter
     subprocess.run(["git", "clone", "-q", str(src), str(tmp_path / "control")], check=True, env=genv)

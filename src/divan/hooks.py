@@ -19,6 +19,7 @@ import re
 import signal
 import stat
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,6 +119,12 @@ def state_dir_check(fix: bool) -> str | None:
     folder is missing or usable, else one line for the user. With `fix`, a folder you own is
     made 0700 first (through an O_NOFOLLOW descriptor, so a swapped-in link is not followed)."""
     d = state_dir()
+    if not privdir.POSIX:
+        if not d.exists() and not d.is_symlink():
+            return None
+        if d.is_symlink() or not d.is_dir():
+            return f"divan hooks cannot use {d}: it is not a readable folder, so they never deny or block."
+        return None
     try:
         fd = os.open(d, privdir.DIR_FLAGS)
     except FileNotFoundError:
@@ -138,7 +145,7 @@ def state_dir_check(fix: bool) -> str | None:
     except OSError as e:
         return f"divan hooks cannot use {d}: {e.strerror}."
     finally:
-        os.close(fd)
+        privdir.close_dir(fd)
 
 
 def prune(now: float | None = None) -> None:
@@ -148,19 +155,19 @@ def prune(now: float | None = None) -> None:
     if fd is None:
         return
     try:
-        for name in os.listdir(fd):
+        for name in privdir.listdir(fd):
             if not MARKER_RE.fullmatch(name):
                 continue
             try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                st = privdir.lstat(fd, name)
                 if stat.S_ISREG(st.st_mode) and now - st.st_mtime > PRUNE_AFTER:
-                    os.unlink(name, dir_fd=fd)
+                    privdir.unlink(fd, name)
             except OSError:
                 continue
     except OSError:
         pass
     finally:
-        os.close(fd)
+        privdir.close_dir(fd)
 
 
 # ---- per-agent field shims -------------------------------------------------
@@ -431,11 +438,20 @@ def _expire(*_):
     os._exit(0)  # out of time: no output, no decision, exit 0
 
 
+_WATCHDOG: threading.Timer | None = None
+
+
 def _arm_deadline() -> None:
+    global _WATCHDOG
     try:
         limit = float(os.environ.get("DIVAN_HOOK_DEADLINE") or DEADLINE)
-        signal.signal(signal.SIGALRM, _expire)
-        signal.setitimer(signal.ITIMER_REAL, limit)
+        if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+            signal.signal(signal.SIGALRM, _expire)
+            signal.setitimer(signal.ITIMER_REAL, limit)
+        elif limit > 0:
+            _WATCHDOG = threading.Timer(limit, lambda: _expire(0, None))
+            _WATCHDOG.daemon = True
+            _WATCHDOG.start()
     except (ValueError, OSError, AttributeError):
         pass
 
@@ -476,6 +492,10 @@ def _quiet_exit():
 
 
 def _disarm() -> None:
+    global _WATCHDOG
+    if _WATCHDOG is not None:
+        _WATCHDOG.cancel()
+        _WATCHDOG = None
     try:
         signal.setitimer(signal.ITIMER_REAL, 0)
     except (ValueError, OSError, AttributeError):
@@ -501,4 +521,4 @@ def _log(agent: str, event: str, raw: str, out: str) -> None:
     except OSError:
         pass
     finally:
-        os.close(fd)
+        privdir.close_dir(fd)

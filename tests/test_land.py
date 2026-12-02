@@ -1,6 +1,29 @@
+import json
+import os
+import shutil
 import subprocess
+import sys
 
 from conftest import write
+
+
+def _fake_git(fake, log):
+    real = shutil.which("git")
+    assert real
+    if os.name == "nt":
+        py = fake / "_git_wrap.py"
+        py.write_text(
+            f'import subprocess, sys\n'
+            f'with open({str(log)!r}, "a", encoding="utf-8") as f:\n'
+            f'    f.write(" ".join(sys.argv[1:]) + "\\n")\n'
+            f'sys.exit(subprocess.run([{real!r}, *sys.argv[1:]]).returncode)\n',
+            encoding="utf-8",
+        )
+        (fake / "git.cmd").write_text(f'@echo off\r\n"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
+        return str(fake) + os.pathsep + os.environ.get("PATH", "")
+    (fake / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
+    (fake / "git").chmod(0o755)
+    return f"{fake}:/usr/bin:/bin"
 
 
 def g(repo, *a):
@@ -57,7 +80,8 @@ def test_land_rejects_file_outside_profile(world):
 
 def _set_remote(world, url):
     text = world.cfg.read_text()
-    world.cfg.write_text(text.replace(f'path = "{world.team}"', f'path = "{world.team}"\nremote = "{url}"'))
+    world.cfg.write_text(text.replace(f'path = {json.dumps(str(world.team))}',
+                                      f'path = {json.dumps(str(world.team))}\nremote = {json.dumps(str(url))}'))
 
 
 def test_land_refuses_when_push_remote_is_not_the_configured_one(world):
@@ -105,7 +129,8 @@ def test_configured_branch_wins_over_the_remote_default(world):
     bare = setup_repo(world, world.tmp)
     g(world.team, "push", "-q", "origin", "main:stage")
     text = world.cfg.read_text()
-    world.cfg.write_text(text.replace(f'path = "{world.team}"', f'path = "{world.team}"\nbranch = "stage"'))
+    world.cfg.write_text(text.replace(f'path = {json.dumps(str(world.team))}',
+                                      f'path = {json.dumps(str(world.team))}\nbranch = "stage"'))
     r = _land_n(world)
     assert r.returncode == 0, r.stderr
     assert "notes/n.md" in g(bare, "ls-tree", "-r", "--name-only", "stage")
@@ -123,15 +148,13 @@ def test_land_refuses_when_the_default_branch_cannot_be_read(world):
 def test_a_mismatched_remote_is_refused_before_the_remote_is_contacted(world):
     setup_repo(world, world.tmp)
     _set_remote(world, "https://github.com/acme/corpus.git")
-    real = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
     fake = world.tmp / "fakebin"
     fake.mkdir()
     log = world.tmp / "gitcalls"
-    (fake / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
-    (fake / "git").chmod(0o755)
+    path = _fake_git(fake, log)
     write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
     r = world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team",
-                  env_extra={"PATH": f"{fake}:/usr/bin:/bin"})
+                  env_extra={"PATH": path})
     assert r.returncode != 0 and "configured" in r.stderr
     calls = log.read_text()
     assert calls and not any(w in calls for w in ("ls-remote", " fetch", " push"))
@@ -178,15 +201,13 @@ def test_land_refuses_https_vs_ssh_on_a_self_hosted_server_before_any_transport(
     setup_repo(world, world.tmp)
     g(world.team, "remote", "set-url", "origin", "git@git.example.com:acme/corpus.git")
     _set_remote(world, "https://git.example.com/acme/corpus.git")
-    real = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
     fake = world.tmp / "fakebin2"
     fake.mkdir()
     log = world.tmp / "gitcalls2"
-    (fake / "git").write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n')
-    (fake / "git").chmod(0o755)
+    path = _fake_git(fake, log)
     write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
     r = world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team",
-                  env_extra={"PATH": f"{fake}:/usr/bin:/bin"})
+                  env_extra={"PATH": path})
     assert r.returncode != 0 and "configured" in r.stderr
     assert not any(w in log.read_text() for w in ("ls-remote", " fetch", " push"))
 

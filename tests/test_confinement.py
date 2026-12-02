@@ -1,4 +1,5 @@
 import builtins
+import json
 import os
 import subprocess
 import sys
@@ -92,7 +93,7 @@ def test_same_name_different_roots_get_separate_caches(world, tmp_path):
     cfgs = []
     for n, root in (("a", a), ("b", b)):
         c = tmp_path / f"{n}.toml"
-        c.write_text(f'[corpora.kb]\npath = "{root}"\n')
+        c.write_text(f'[corpora.kb]\npath = {json.dumps(str(root))}\n')
         cfgs.append({"DIVAN_CONFIG": str(c)})
     assert "kb:x.md" in world.run("find", "alphaonly", env_extra=cfgs[0]).stdout
     assert "kb:y.md" in world.run("find", "betaonly", env_extra=cfgs[1]).stdout
@@ -297,7 +298,7 @@ def test_second_land_on_the_same_note_conflicts_and_keeps_the_first_edit(world, 
     bare = repo_with_remote(world)
     a, b = clone(world, bare, "ca"), clone(world, bare, "cb")
     cfg = tmp_path / "two.toml"
-    cfg.write_text(f'[corpora.ra]\npath = "{a}"\n[corpora.rb]\npath = "{b}"\n'
+    cfg.write_text(f'[corpora.ra]\npath = {json.dumps(str(a))}\n[corpora.rb]\npath = {json.dumps(str(b))}\n'
                    '[profiles.pa]\ncorpora = ["ra"]\n[profiles.pb]\ncorpora = ["rb"]\n')
     env = {"DIVAN_CONFIG": str(cfg)}
     note = "notes/retry.md"
@@ -315,7 +316,7 @@ def test_landing_the_same_bytes_someone_already_landed_is_not_a_conflict(world, 
     bare = repo_with_remote(world)
     a, b = clone(world, bare, "ca"), clone(world, bare, "cb")
     cfg = tmp_path / "two.toml"
-    cfg.write_text(f'[corpora.ra]\npath = "{a}"\n[corpora.rb]\npath = "{b}"\n'
+    cfg.write_text(f'[corpora.ra]\npath = {json.dumps(str(a))}\n[corpora.rb]\npath = {json.dumps(str(b))}\n'
                    '[profiles.pa]\ncorpora = ["ra"]\n[profiles.pb]\ncorpora = ["rb"]\n')
     env = {"DIVAN_CONFIG": str(cfg)}
     for d, p in ((a, "pa"), (b, "pb")):

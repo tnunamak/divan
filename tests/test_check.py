@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import jq, write
+from conftest import jq, minimal_env, write
 
 CLEAN = "---\ntitle: Clean\nstatus: draft\n---\nNothing sensitive; see https://example.com/home/x and team:notes/retry.md.\n"
 
@@ -9,6 +9,8 @@ LEAKS = {
     "local-path": "see /home/alice/code/x",
     "local-path2": "see ~/code/x",
     "local-path3": "at /Users/bob/dev",
+    "local-path4": r"at C:\Users\alice\code\x",
+    "local-path5": "at C:/Users/bob/dev",
     "private-ip": "host 192.168.1.20 is up",
     "private-ip2": "host 10.0.3.4 is up",
     "private-ip3": "host 172.20.0.9 is up",
@@ -49,7 +51,7 @@ def test_email_allowlist_and_denylist(world, tmp_path):
     assert rules(world, "e", "mail bob@ok.io") == set()
     deny = tmp_path / "deny.txt"
     deny.write_text("# c\nProject Phoenix\nacq[u]ire-\\d+\n")
-    cfg = world.cfg.read_text() + f'[check]\ndenylist_file = "{deny}"\n'
+    cfg = world.cfg.read_text() + f'[check]\ndenylist_file = {json.dumps(str(deny))}\n'
     world.cfg.write_text(cfg)
     assert rules(world, "d1", "about project phoenix") == {"denylist"}
     assert rules(world, "d2", "acquire-42") == {"denylist"}
@@ -86,7 +88,7 @@ def test_path_mode_ci(tmp_path):
     repo = tmp_path / "r"
     write(repo / "divan.toml", "[corpus]\nshared = true\n")
     write(repo / "a.md", "mail me at x@y.io\n")
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DIVAN_CONFIG": str(tmp_path / "no.toml")}
+    env = minimal_env(tmp_path, DIVAN_CONFIG=str(tmp_path / "no.toml"))
     r = subprocess.run([sys.executable, "-m", "divan", "check", "--path", str(repo)], capture_output=True, text=True, env=env)
     assert r.returncode == 1 and "email" in r.stdout
 
@@ -126,7 +128,7 @@ def test_denylist_hit_on_path_stays_error(world, tmp_path):
     t.write_text(t.read_text().replace('local-path = "error"\nprivate-ip = "error"\n', ""))
     deny = tmp_path / "d.txt"
     deny.write_text("/home/realuser\n")
-    world.cfg.write_text(world.cfg.read_text() + f'[check]\ndenylist_file = "{deny}"\n')
+    world.cfg.write_text(world.cfg.read_text() + f'[check]\ndenylist_file = {json.dumps(str(deny))}\n')
     got = sev(world, "dn", "see /home/realuser/x")
     assert got["denylist"] == "error" and got["local-path"] == "warn"
     assert world.run("check", "notes/dn.md", "--profile", "team").returncode == 1
@@ -148,7 +150,7 @@ def test_private_corpora_list_in_path_mode(tmp_path):
     repo = tmp_path / "r"
     write(repo / "divan.toml", '[corpus]\nshared = true\n[check]\nprivate_corpora = ["mine"]\n')
     write(repo / "a.md", "see mine:notes/x.md and other:notes/x.md and abc123:y.md\n")
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DIVAN_CONFIG": str(tmp_path / "no.toml")}
+    env = minimal_env(tmp_path, DIVAN_CONFIG=str(tmp_path / "no.toml"))
     r = subprocess.run([sys.executable, "-m", "divan", "check", "--path", str(repo), "--json"],
                        capture_output=True, text=True, env=env)
     msgs = [f["message"] for f in json.loads(r.stdout)["findings"]]

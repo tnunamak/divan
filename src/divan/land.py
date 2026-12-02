@@ -1,6 +1,7 @@
 """divan land: build one commit with exactly the named files on the fetched destination tip, push only that commit, retry on a race."""
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -12,12 +13,13 @@ from .config import ConfigError, Context, Corpus
 from .safe import contain, is_inside
 
 
-# Every git process land starts runs with repo hooks off (no pre-push, no reference-transaction ...).
-GIT = ["git", "-c", "core.hooksPath=/dev/null"]
+def _git_cmd() -> list[str]:
+    # Every git process land starts runs with repo hooks off (no pre-push, no reference-transaction ...).
+    return [shutil.which("git") or "git", "-c", "core.hooksPath=/dev/null"]
 
 
 def git(repo: Path, *args, check=True, env=None, input=None) -> subprocess.CompletedProcess:
-    r = subprocess.run([*GIT, "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
+    r = subprocess.run([*_git_cmd(), "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
                        env=env, input=input)
     r.stdout, r.stderr = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
     if check and r.returncode != 0:
@@ -28,7 +30,7 @@ def git(repo: Path, *args, check=True, env=None, input=None) -> subprocess.Compl
 def corpus_of(ctx: Context, path: Path) -> tuple[Corpus, str]:
     for c in ctx.corpora.values():
         if is_inside(c.root, path):
-            return c, os.path.relpath(os.path.realpath(path), c.root)
+            return c, Path(os.path.realpath(path)).relative_to(c.root).as_posix()
     raise ConfigError(f"{path} is not inside any corpus of profile '{ctx.profile}'")
 
 
@@ -51,7 +53,7 @@ def build_commit(top: Path, parent: str | None, blobs: dict[str, tuple[bytes, st
         if parent:
             git(top, "read-tree", parent, env=env)
         for rel, (data, mode) in blobs.items():
-            sha = subprocess.run([*GIT, "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
+            sha = subprocess.run([*_git_cmd(), "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
                                  capture_output=True, check=True).stdout.decode().strip()
             git(top, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{rel}", env=env)
         tree = git(top, "write-tree", env=env).stdout.strip()
@@ -107,7 +109,7 @@ def fetch_tip(top: Path, remote: str, branch: str) -> str:
 
 
 def hash_blob(top: Path, data: bytes) -> str:
-    return subprocess.run([*GIT, "-C", str(top), "hash-object", "--stdin"], input=data,
+    return subprocess.run([*_git_cmd(), "-C", str(top), "hash-object", "--stdin"], input=data,
                           capture_output=True, check=True).stdout.decode().strip()
 
 
@@ -210,8 +212,8 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
         top = Path(git(c.root, "rev-parse", "--show-toplevel").stdout.strip())
         blobs = {}
         for r in rels:
-            rel_top = os.path.relpath(os.path.realpath(c.root / r), os.path.realpath(top))
-            mode = "100755" if os.access(c.root / r, os.X_OK) else "100644"
+            rel_top = Path(os.path.realpath(c.root / r)).relative_to(os.path.realpath(top)).as_posix()
+            mode = "100755" if (os.name != "nt" and os.access(c.root / r, os.X_OK)) else "100644"
             blobs[rel_top] = (data[r], mode)
         own = list(blobs)
         head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() or None

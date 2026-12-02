@@ -94,7 +94,7 @@ class Client:
         self.name, self.binary, self.add, self.remove, self.note = name, binary, add, remove, note
 
     def cmd(self, *args):
-        return [self.binary, *args]
+        return [shutil.which(self.binary) or self.binary, *args]
 
     def installed(self) -> bool | None:
         """True/False from the agent's own listing; None when it cannot be read."""
@@ -250,7 +250,12 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
         if not sys.stdin.isatty():
             print("Not a terminal: re-run with -y to go ahead.", file=sys.stderr)
             return 1
-        if input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+        try:
+            reply = input("Go ahead? [y/N] ")
+        except EOFError:
+            print("Not a terminal: re-run with -y to go ahead.", file=sys.stderr)
+            return 1
+        if reply.strip().lower() not in ("y", "yes"):
             print("Nothing changed.")
             return 1
     # One exclusive lock for the whole run, from reading the ledger through every agent CLI call to
