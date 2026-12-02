@@ -42,7 +42,7 @@ FIND = {"claude": dict(tool_name="Bash", tool_input={"command": "divan find x"},
 def test_defaults_are_the_strong_ones():
     v = settings.values()
     assert v == {"enabled": True, "session_note": True, "search_first": "deny-once", "capture_reminder": True,
-                 "compact_reminder": True, "stop_gate": "block-once", "note_extra": ""}
+                 "compact_reminder": True, "stop_gate": "block-once", "gate_headless": False, "note_extra": ""}
 
 
 def test_enabled_false_silences_every_event(box):
@@ -270,3 +270,41 @@ def test_racing_processes_all_keep_their_edits(tmp_path):
                                             "capture_reminder": False, "compact_reminder": False,
                                             "session_note": False, "note_extra": "hello"}
     assert cfg.read_text().startswith("# mine\n")
+
+
+def _stop_after_research(box, monkeypatch, entry, sid):
+    if entry is None:
+        monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entry)
+    go("claude", "PostToolUse", sid=sid, **WEB["claude"])
+    return go("claude", "Stop", sid=sid)
+
+
+def test_headless_claude_stop_is_silent_by_default(box, monkeypatch):
+    assert _stop_after_research(box, monkeypatch, "sdk-cli", "h1") is None
+
+
+def test_headless_stop_blocks_once_when_gate_headless_is_on(box, monkeypatch):
+    cfg(box, "[agent]\ngate_headless = true\n")
+    assert _stop_after_research(box, monkeypatch, "sdk-cli", "h2")["decision"] == "block"
+    assert go("claude", "Stop", sid="h2") is None
+
+
+@pytest.mark.parametrize("entry", ["cli", "t3-code", "weird", None])
+def test_interactive_or_unknown_entrypoints_still_block_once(box, monkeypatch, entry):
+    assert _stop_after_research(box, monkeypatch, entry, "i-" + str(entry))["decision"] == "block"
+
+
+def test_headless_still_gets_search_first_and_capture_reminder(box, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+    out = go("claude", "PreToolUse", sid="h3", **WEB["claude"])
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    go("claude", "PostToolUse", sid="h3", **WEB["claude"])
+    assert go("claude", "Stop", sid="h3") is None
+
+
+def test_gate_headless_shows_in_config_and_is_settable(box):
+    assert settings.values()["gate_headless"] is False
+    settings.set_value("gate_headless", "on")
+    assert settings.values()["gate_headless"] is True

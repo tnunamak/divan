@@ -20,6 +20,7 @@ SPEC = {  # key: (default, allowed, what it does)
     "compact_reminder": (True, "bool", "before compaction, remind to save unsaved research"),
     "stop_gate": ("block-once", ("block-once", "remind", "off"),
                   "unsaved research at stop: block once, only show a note, or do nothing"),
+    "gate_headless": (False, "bool", "also block Stop in headless runs such as `claude -p`"),
     "note_extra": ("", "text", "text, or a file path whose text is appended to the session note"),
 }
 TRUE = {"true", "on", "yes", "1"}

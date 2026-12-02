@@ -122,6 +122,7 @@ class Event:
     transcript: str
     continuing: bool   # a stop hook already kept the agent going (loop guard)
     subagent: bool
+    headless: bool = False
 
     @property
     def web(self) -> bool:
@@ -182,6 +183,18 @@ def _antigravity(d: dict) -> Event:
     return Event("antigravity", _sid(d.get("conversationId")), str(tc.get("name") or ""), str(cmd),
                  not d.get("error"), str(d.get("transcriptPath") or ""),
                  bool(d.get("continuationActive")), bool(d.get("parentConversationId")))
+
+
+def is_headless(agent: str, env) -> bool:
+    """A run whose last message is a result for a parent process, not a person.
+    Claude: CLAUDE_CODE_ENTRYPOINT is sdk-cli (-p), sdk-ts or sdk-py; `cli`, `t3-code`
+    and anything unknown or absent are interactive.
+    TODO(codex, antigravity): no documented or observed headless signal in their hook
+    payloads or environment; capture a real `codex exec` / `agy` run with DIVAN_HOOK_LOG
+    to settle it. Until then they count as not headless."""
+    if agent == "claude":
+        return str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).startswith("sdk")
+    return False
 
 
 def parse(agent: str, d: dict) -> Event:
@@ -321,6 +334,8 @@ def stop(ev, st, cfg):
     mode = cfg["stop_gate"]
     if mode == "off" or ev.continuing or ev.subagent or st.done("blocked"):
         return None
+    if ev.headless and not cfg["gate_headless"]:
+        return None
     if ev.agent == "codex" and not st.get("researched") and native_web_search(ev):
         st.set("researched")
     if not (st.get("researched") and not st.get("landed")):
@@ -353,6 +368,7 @@ def run(agent: str, event: str, raw: str, env=os.environ) -> dict | None:
         if not isinstance(data, dict):
             return None
         ev = parse(agent, data)
+        ev.headless = is_headless(agent, env)
         return h(ev, State(agent, ev.sid), cfg)
     except Exception:
         return None

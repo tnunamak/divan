@@ -20,6 +20,7 @@ All notable changes to divan are recorded here. The format follows
 
 ### Added
 
+- `[agent] gate_headless` (default false): the Stop gate no longer blocks or reminds in headless Claude runs (`CLAUDE_CODE_ENTRYPOINT` starting with `sdk`, such as `claude -p`), so a parent process keeps the result it reads. Set it true to gate them too. Codex and Antigravity are treated as interactive until a real headless payload is captured with `DIVAN_HOOK_LOG`.
 - `DIVAN_HOOK_LOG=<dir>` records every hook call's raw stdin and output (for capturing real payloads).
 - Plugin for Claude Code and Codex (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`): the skill plus five hooks. The skill now lives only at `skills/divan/SKILL.md`; `divan skill` prints the packaged symlink of it.
 - `divan hook <agent> <event>`: session-start reminder, a one-time deny of the first web search until `divan find` has run, a save reminder after web research, and a one-time block at stop (and a reminder before compaction) when research happened and nothing was landed. No network; per-session state under the XDG state dir, pruned after 14 days; always exits 0. Codex's built-in web search skips hooks, so for Codex it is detected at stop from the rollout file.

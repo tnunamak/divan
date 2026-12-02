@@ -80,6 +80,7 @@ divan agent setup --remove              # undo what setup added (a marketplace y
 | `capture_reminder` | `true`, `false` | Remind to save after the first web research. |
 | `compact_reminder` | `true`, `false` | Before compaction, remind to save unsaved research. |
 | `stop_gate` | `"block-once"`, `"remind"`, `"off"` | Unsaved research at stop: block once, only show a note, or do nothing. |
+| `gate_headless` | `true`, `false` (default) | Also apply the stop gate in headless runs such as `claude -p` or an Agent SDK program, where the last message is a result a parent reads. Off by default; the other checks still run there. |
 | `note_extra` | text or a file path | Appended to the session note, so a team or person can add their own rule. A relative path is read from the config's folder; at most 800 characters are used. |
 
 `DIVAN_AGENT=off` beats the config file. Every deny or block message ends with the one command that softens it, for example `To change this: divan agent set search_first remind (or off)`. With `stop_gate = "remind"`, Claude Code and Codex show you a note instead of blocking; Antigravity has no way to show one, so it behaves as `off`. An invalid value in the file is ignored (the default applies) and shown by `divan agent config`.
