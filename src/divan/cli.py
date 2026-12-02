@@ -239,6 +239,11 @@ def cmd_hook(ctx, a):
     return hooks.main(a.agent, a.event)
 
 
+def cmd_join(ctx, a):
+    from .join import join
+    return join(a.url, a.path, a.name, a.author)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="divan", description="Search and write markdown knowledge-base repos.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -293,6 +298,13 @@ def build_parser():
     p.set_defaults(fn=cmd_corpora)
     p = sub.add_parser("skill", help="print the agent skill (SKILL.md) to install in an agent harness")
     p.set_defaults(fn=cmd_skill, needs_config=False)
+    p = sub.add_parser("join", help="clone a knowledge-base repo and register it in your config")
+    p.add_argument("url", help="git URL of the repo")
+    p.add_argument("--path", help="where to clone it (default: ~/divan/<name>)")
+    p.add_argument("--name", help="corpus name (default: the repo name)")
+    p.add_argument("--author", help="set [vars] author, used by `divan new`, if not already set")
+    p.set_defaults(fn=cmd_join, needs_config=False)
+
     p = sub.add_parser("hook", help="agent hook entry point (called by the plugin; reads JSON on stdin)")
     p.add_argument("agent", choices=["claude", "codex"])
     p.add_argument("event", choices=["SessionStart", "PreToolUse", "PostToolUse", "PreCompact", "Stop"])
