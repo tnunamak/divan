@@ -380,3 +380,97 @@ def test_hook_log_refuses_a_group_or_world_writable_folder(state):
                    input=payload("PreToolUse", sid="pw", **web("claude")), text=True,
                    env=_hook_env(state, DIVAN_HOOK_LOG=str(logdir)), capture_output=True)
     assert list(logdir.iterdir()) == []
+
+
+def _run_cli(state, agent, event, pl, **extra):
+    return subprocess.run([sys.executable, "-m", "divan", "hook", agent, event], input=pl, text=True,
+                          capture_output=True, env=_hook_env(state, **extra))
+
+
+def test_symlinked_state_dir_is_never_followed_or_pruned_through(state):
+    victim = state / "victim"
+    victim.mkdir()
+    old = time.time() - 30 * 86400
+    bait = [victim / "claude-x.found.once", victim / "claude-x.json", victim / "notes.txt"]
+    for f in bait:
+        f.write_text("keep me")
+        os.utime(f, (old, old))
+    hooks_dir = state / "state" / "divan" / "hooks"
+    hooks_dir.parent.mkdir(parents=True)
+    hooks_dir.symlink_to(victim)
+    r = _run_cli(state, "claude", "SessionStart", payload("SessionStart", sid="sym"))
+    assert r.returncode == 0
+    r = _run_cli(state, "claude", "PreToolUse", payload("PreToolUse", sid="sym", **web("claude")))
+    assert r.returncode == 0 and r.stdout == ""          # no durable state: allow, silently
+    r = _run_cli(state, "claude", "PostToolUse", payload("PostToolUse", sid="sym", **web("claude")))
+    assert r.returncode == 0
+    assert all(f.read_text() == "keep me" for f in bait)
+    assert sorted(p.name for p in victim.iterdir()) == sorted(f.name for f in bait)   # nothing created either
+
+
+def test_group_writable_state_dir_is_refused(state):
+    d = state / "state" / "divan" / "hooks"
+    d.mkdir(parents=True)
+    d.chmod(0o775)
+    assert go("claude", "PreToolUse", sid="gw", **web("claude")) is None
+    assert list(d.iterdir()) == []
+
+
+def test_state_dir_created_by_divan_is_private(state):
+    go("claude", "PostToolUse", sid="pr", **web("claude"))
+    assert ((state / "state" / "divan" / "hooks").stat().st_mode & 0o777) == 0o700
+
+
+def test_prune_removes_only_old_regular_marker_files(state):
+    go("claude", "PostToolUse", sid="p1", **web("claude"))
+    d = state / "state" / "divan" / "hooks"
+    old = time.time() - 30 * 86400
+    marker = next(d.iterdir())
+    other = d / "unrelated.txt"
+    other.write_text("x")
+    target = state / "outside.txt"
+    target.write_text("x")
+    link = d / "claude-lnk.found.once"
+    link.symlink_to(target)
+    for f in (marker, other):
+        os.utime(f, (old, old))
+    os.utime(link, (old, old), follow_symlinks=False)
+    os.utime(target, (old, old))
+    go("claude", "SessionStart", sid="p2")
+    assert not marker.exists()
+    assert other.exists() and target.exists() and link.is_symlink()
+
+
+def test_closed_pipe_on_stdout_exits_zero_quietly(state):
+    r, w = os.pipe()
+    os.close(r)                                         # the reader is gone before the hook writes
+    p = subprocess.run([sys.executable, "-m", "divan", "hook", "claude", "PreToolUse"],
+                       input=payload("PreToolUse", sid="bp", **web("claude")), text=True,
+                       stdout=w, stderr=subprocess.PIPE, env=_hook_env(state))
+    os.close(w)
+    assert p.returncode == 0 and p.stderr == ""
+
+
+@pytest.mark.parametrize("mode", [0o750, 0o770, 0o707])
+def test_existing_log_dir_with_group_or_other_bits_is_not_used(state, mode):
+    d = state / f"log{mode:o}"
+    d.mkdir()
+    d.chmod(mode)
+    _run_cli(state, "claude", "PreToolUse", payload("PreToolUse", sid="lg", **web("claude")), DIVAN_HOOK_LOG=str(d))
+    assert list(d.iterdir()) == []
+
+
+def test_symlinked_log_dir_is_not_used(state):
+    real = state / "realdir"
+    real.mkdir(mode=0o700)
+    link = state / "loglink"
+    link.symlink_to(real)
+    _run_cli(state, "claude", "PreToolUse", payload("PreToolUse", sid="lk", **web("claude")), DIVAN_HOOK_LOG=str(link))
+    assert list(real.iterdir()) == []
+
+
+def test_private_existing_log_dir_is_used(state):
+    d = state / "mine"
+    d.mkdir(mode=0o700)
+    _run_cli(state, "claude", "PreToolUse", payload("PreToolUse", sid="ok", **web("claude")), DIVAN_HOOK_LOG=str(d))
+    assert len(list(d.iterdir())) == 2

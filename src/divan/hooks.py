@@ -17,12 +17,13 @@ import json
 import os
 import re
 import signal
+import stat
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import settings
+from . import privdir, settings
 
 AGENTS = ("claude", "codex", "antigravity")
 PRUNE_AFTER = 14 * 86400
@@ -55,59 +56,82 @@ def state_dir() -> Path:
     return Path(base) / "divan" / "hooks"
 
 
+MARKER_RE = re.compile(r"(?:claude|codex|antigravity)-[A-Za-z0-9_-]{1,80}(?:\.[a-z_]+\.once|\.json)")
+
+
 class State:
-    """Per-session flags, one marker file each (`<agent>-<sid>.<flag>.once`). Setting a flag
-    only creates its own file, so concurrent hook processes cannot erase each other's flags."""
+    """Per-session flags, one marker file each (`<agent>-<sid>.<flag>.once`) in the state folder.
+    Setting a flag only creates its own file, so concurrent hook processes cannot erase each
+    other's flags. The folder is opened safely (see privdir); if it is unsafe or unwritable there
+    is no durable state and nothing that needs it (deny, block) happens."""
 
     def __init__(self, agent: str, sid: str):
-        self.path = state_dir() / f"{agent}-{sid}.json" if sid else None  # names the session; never written
+        self.prefix = f"{agent}-{sid}" if sid else None
         self.d = {}
+        self._fd = None
+        self._opened = False
 
-    def _marker(self, k):
-        return self.path.with_name(f"{self.path.stem}.{k}.once")
+    def _dir(self):
+        if not self._opened:
+            self._opened = True
+            self._fd = privdir.open_dir(state_dir(), create=True, forbidden_mode=0o022)
+        return self._fd
+
+    def _name(self, k):
+        return f"{self.prefix}.{k}.once"
 
     def get(self, k) -> bool:
         if self.d.get(k):
             return True
-        try:
-            return bool(self.path and self._marker(k).exists())
-        except OSError:
-            return False
+        fd = self._dir() if self.prefix else None
+        return fd is not None and privdir.exists(fd, self._name(k))
 
     done = get
 
     def _create(self, k, excl: bool) -> bool:
-        flags = os.O_CREAT | os.O_WRONLY | (os.O_EXCL if excl else 0)
+        fd = self._dir() if self.prefix else None
+        if fd is None:
+            return False
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            os.close(os.open(self._marker(k), flags, 0o600))
+            os.close(privdir.create_file(fd, self._name(k), excl))
             return True
         except OSError:
             return False
 
     def set(self, k):
-        self.d[k] = True  # still true for this process if the folder is unwritable
-        if self.path:
-            self._create(k, excl=False)
+        self.d[k] = True  # still true for this process if the folder is unusable
+        self._create(k, excl=False)
 
     def claim(self, k) -> bool:
         """Win the one-time right to act on `k` for this session. Atomic across concurrent
         hook processes (O_CREAT|O_EXCL) and durable. False when we cannot be sure we won
-        (no session id, unwritable state dir, lost race): callers then stay silent and allow."""
-        if not self.path or not self._create(k, excl=True):
+        (no session id, unsafe or unwritable state dir, lost race): callers then stay silent and allow."""
+        if not self._create(k, excl=True):
             return False
         self.d[k] = True
         return True
 
 
 def prune(now: float | None = None) -> None:
+    """Delete old regular files that carry divan's own marker names; nothing else."""
     now = now or time.time()
+    fd = privdir.open_dir(state_dir(), create=False, forbidden_mode=0o022)
+    if fd is None:
+        return
     try:
-        for f in state_dir().iterdir():
-            if now - f.stat().st_mtime > PRUNE_AFTER:
-                f.unlink(missing_ok=True)
+        for name in os.listdir(fd):
+            if not MARKER_RE.fullmatch(name):
+                continue
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode) and now - st.st_mtime > PRUNE_AFTER:
+                    os.unlink(name, dir_fd=fd)
+            except OSError:
+                continue
     except OSError:
         pass
+    finally:
+        os.close(fd)
 
 
 # ---- per-agent field shims -------------------------------------------------
@@ -402,14 +426,24 @@ def main(agent: str, event: str) -> int:
     text = json.dumps(out) if out is not None else ""
     # The deadline stays armed through every write and the final flush; if it fires, _expire exits 0 at once.
     _log(agent, event, raw, text)
-    if text:
-        sys.stdout.write(text)
     try:
+        if text:
+            sys.stdout.write(text)
         sys.stdout.flush()
-    except Exception:
-        pass
+    except (OSError, ValueError):   # BrokenPipeError is an OSError: the reader went away
+        _disarm()
+        _quiet_exit()
     _disarm()
     return 0
+
+
+def _quiet_exit():
+    """Exit 0 without Python's own flush-at-exit trying (and failing) to write again."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    except OSError:
+        pass
+    os._exit(0)
 
 
 def _disarm() -> None:
@@ -419,40 +453,23 @@ def _disarm() -> None:
         pass
 
 
-def _private_log_dir(d: str) -> Path | None:
-    """The log folder, created 0700 if we make it; None (log nothing) if it exists but others
-    could write to it or it is not ours."""
-    base = Path(d)
-    if base.is_symlink():
-        return None
-    if base.exists():
-        st = base.stat()
-        if not base.is_dir() or st.st_uid != os.getuid() or st.st_mode & 0o022:
-            return None
-        return base
-    base.parent.mkdir(parents=True, exist_ok=True)
-    os.mkdir(base, 0o700)
-    return base
-
-
-def _write_private(path: Path, text: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-
-
 def _log(agent: str, event: str, raw: str, out: str) -> None:
     """DIVAN_HOOK_LOG=<dir>: keep each call's raw stdin and output, for capturing real payloads.
-    These files hold raw prompts and tool input: the folder is 0700 and each file 0600."""
+    These files hold raw prompts and tool input: the folder must be private to you (0700, created
+    so if we make it), each file is 0600, and everything is written relative to the opened folder."""
     d = os.environ.get("DIVAN_HOOK_LOG")
     if not d:
         return
+    fd = privdir.open_dir(Path(d), create=True, forbidden_mode=0o077)
+    if fd is None:
+        return
     try:
-        base = _private_log_dir(d)
-        if base is None:
-            return
         stem = f"{time.time_ns()}-{os.getpid()}-{agent}-{event}"
-        _write_private(base / f"{stem}.stdin", raw)
-        _write_private(base / f"{stem}.stdout", out)
+        for ext, text in (("stdin", raw), ("stdout", out)):
+            f = os.fdopen(privdir.create_file(fd, f"{stem}.{ext}", excl=True), "w")
+            with f:
+                f.write(text)
     except OSError:
         pass
+    finally:
+        os.close(fd)

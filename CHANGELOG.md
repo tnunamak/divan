@@ -12,6 +12,10 @@ All notable changes to divan are recorded here. The format follows
 
 ### Fixed
 
+- `divan land` runs every git command with hooks off, so a `pre-push` hook cannot run.
+- Hook state and the hook log folder are opened once with `O_DIRECTORY|O_NOFOLLOW` and used by descriptor: a symlinked, foreign or group/other-writable state folder is refused (the hook allows silently), and pruning deletes only old regular files with divan's own marker names. An existing `DIVAN_HOOK_LOG` folder must be private (yours, no group or other bits).
+- A closed stdout pipe makes a hook exit 0 quietly.
+- The remote check keeps a non-default port in a repository's identity (`ssh://host:2222/o/r` is not `git@host:o/r`).
 - `install.sh` is one brace group, so a download cut at any byte fails to parse and runs nothing; the README now says to download the file, then run it.
 - The release's Homebrew step is two jobs: one renders the formula with the repository's code and no secrets; the other holds the tap deploy key, runs no repository code and only pushes the rendered file with git.
 - `divan land` checks the remote's URLs against the corpus config before any network contact.
