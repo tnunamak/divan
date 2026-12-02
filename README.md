@@ -5,15 +5,48 @@ Search and write several markdown knowledge bases ("corpora") from one command. 
 ## Install
 
 ```
-uv tool install ~/code/divan-tool
+uv tool install git+https://github.com/tnunamak/divan
+# or: pipx install git+https://github.com/tnunamak/divan
 ```
 
 ## Quick start (one repo, no config)
 
 ```
-divan find "retry backoff" --path ~/code/notes
+divan find "retry backoff" --path ~/notes
 divan check --path .
 ```
+
+## Set up your agent
+
+An agent can follow these steps by itself. Ask the user where their notes live (or where to create them); do not assume a path.
+
+1. Install divan (see above) and check `divan --help` runs.
+2. Register a corpus. A corpus is a git repo of markdown files. Use the user's existing notes repo, or create one: `git init <dir>`. Write `~/.config/divan/config.toml` (or the path in `DIVAN_CONFIG`):
+
+   ```toml
+   [corpora.notes]
+   path = "<the user's notes directory>"
+
+   [profiles.default]
+   corpora = ["notes"]
+   write = "notes"
+   ```
+
+   Run `divan corpora` to confirm.
+3. Install the skill into the user's agent harness. Print it with `divan skill` and save it where the harness reads skills, for example:
+
+   ```
+   mkdir -p ~/.claude/skills/divan && divan skill > ~/.claude/skills/divan/SKILL.md   # Claude Code
+   mkdir -p ~/.codex/skills/divan && divan skill > ~/.codex/skills/divan/SKILL.md     # Codex
+   ```
+
+4. Add a standing rule to the user's always-on agent instructions (for example `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`):
+
+   ```
+   Before researching a topic, search with `divan find "<query>"`. Save durable findings with `divan new` and `divan land`.
+   ```
+
+5. Try it: `divan new --title "First note"`, edit the file, then `divan land <file> -m "add first note"` (needs a git remote; without one it commits locally).
 
 ## Config
 
@@ -73,6 +106,7 @@ Undeclared files belong to no collection and stay searchable.
 - `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
 - `divan list [--corpus C] [--collection X] [--where key=value] [--fields a,b] [--json]` replaces hand-kept index files.
+- `divan skill` prints the agent skill (SKILL.md) for installing into an agent harness.
 - `divan corpora` the active profile, corpora, collections and index freshness.
 
 Frontmatter is parsed as YAML with 1.2-style booleans (`no` stays a string).
@@ -84,5 +118,7 @@ Copy `examples/ci-divan-check.yml` into a corpus repo's `.github/workflows/`.
 ## Develop
 
 ```
-uv run pytest
+uv run python -m pytest -q
 ```
+
+See `CONTRIBUTING.md`, `SECURITY.md` (what divan does not protect against) and `CHANGELOG.md`. Licensed under Apache-2.0.

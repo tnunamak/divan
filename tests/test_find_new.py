@@ -100,3 +100,13 @@ def test_concurrent_new_keeps_both_and_consistent_index(world):
     assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     out = world.run("find", "entry", "--profile", "team", "--json")
     assert len(jq(out)["corpora"][0]["hits"]) == 4
+
+
+def test_skill_command_prints_the_packaged_skill(tmp_path):
+    import subprocess, sys
+    from pathlib import Path
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DIVAN_CONFIG": str(tmp_path / "none.toml")}
+    r = subprocess.run([sys.executable, "-m", "divan", "skill"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr  # works with no config at all
+    assert r.stdout.startswith("---\nname: divan\n")
+    assert r.stdout == (Path(__file__).parent.parent / "SKILL.md").read_text()

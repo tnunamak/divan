@@ -180,6 +180,12 @@ def cmd_corpora(ctx: Context, a):
     return 0
 
 
+def cmd_skill(ctx, a):
+    from importlib.resources import files
+    sys.stdout.write(files("divan").joinpath("SKILL.md").read_text(encoding="utf-8"))
+    return 0
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="divan", description="Search and write markdown knowledge-base repos.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -225,12 +231,16 @@ def build_parser():
     p = sub.add_parser("corpora", parents=[cm], help="show the active profile and its corpora")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_corpora)
+    p = sub.add_parser("skill", help="print the agent skill (SKILL.md) to install in an agent harness")
+    p.set_defaults(fn=cmd_skill, needs_config=False)
     return ap
 
 
 def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
+        if not getattr(a, "needs_config", True):
+            return a.fn(None, a)
         ctx = load_context(a.profile, a.path)
         return a.fn(ctx, a)
     except ConfigError as e:
