@@ -33,7 +33,7 @@ def test_release_publishes_only_from_a_published_github_release():
 def test_workflow_matches_the_pypi_publisher():
     import yaml
     wf = yaml.safe_load((ROOT / ".github/workflows/package.yml").read_text())
-    job = wf["jobs"]["build-and-publish"]
+    job = wf["jobs"]["publish"]
     assert job["environment"]["name"] == "pypi"
     assert job["permissions"]["id-token"] == "write"
     assert "homebrew" in wf["jobs"]
@@ -125,3 +125,59 @@ def test_installer_never_touches_rc_files_and_is_posix(tmp_path):
     assert ".bashrc" not in text and ".zshrc" not in text
     if shutil.which("shellcheck"):
         assert subprocess.run(["shellcheck", str(ROOT / "install.sh")]).returncode == 0
+
+
+def _wf():
+    import yaml
+    return yaml.safe_load((ROOT / ".github/workflows/package.yml").read_text())
+
+
+def _steps(job):
+    return _wf()["jobs"][job]["steps"]
+
+
+def test_workflow_never_interpolates_event_data_into_shell():
+    for name, job in _wf()["jobs"].items():
+        for st in job["steps"]:
+            assert "${{" not in st.get("run", ""), f"{name}: {st.get('name')}"
+
+
+def test_tests_and_build_share_one_checkout_and_publish_has_none():
+    steps = _steps("test")
+    runs = [st.get("run", "") for st in steps]
+    uses = [st.get("uses", "") for st in steps]
+    i_test = next(i for i, r in enumerate(runs) if "pytest" in r)
+    i_build = next(i for i, r in enumerate(runs) if "uv build" in r)
+    assert i_test < i_build
+    assert any(u.startswith("actions/upload-artifact") for u in uses)
+    assert "git rev-parse HEAD" in "".join(runs)
+    out = _wf()["jobs"]["test"]["outputs"]
+    assert {"sha", "sdist_sha256", "wheel_sha256", "version"} <= set(out)
+    pub = _wf()["jobs"]["publish"]["steps"]
+    assert not any(st.get("uses", "").startswith("actions/checkout") for st in pub)
+    text = "".join(st.get("run", "") for st in pub)
+    assert "sha256sum -c" in text and "ls-remote" in text and "TESTED_SHA" in text
+    assert any(st.get("uses", "").startswith("actions/download-artifact") for st in pub)
+    assert any(st.get("uses", "").startswith("pypa/gh-action-pypi-publish") for st in pub)
+
+
+def test_tag_is_validated_strictly_and_key_comes_after_render():
+    text = (ROOT / ".github/workflows/package.yml").read_text()
+    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in text
+    steps = _steps("homebrew")
+    names = [st.get("uses", "") + st.get("name", "") for st in steps]
+    i_render = next(i for i, n in enumerate(names) if n.startswith("Render"))
+    i_key = next(i for i, n in enumerate(names) if "ssh-agent" in n)
+    i_push = next(i for i, n in enumerate(names) if n.startswith("Push"))
+    assert i_render < i_key < i_push
+    assert "packaging/" not in steps[i_push]["run"] and "python" not in steps[i_push]["run"]
+    assert "ref" in steps[next(i for i, st in enumerate(steps) if st.get("uses", "").startswith("actions/checkout"))]["with"]
+    assert "HOMEBREW_TAP_DEPLOY_KEY" not in str(_wf()["jobs"]["homebrew"].get("env", ""))
+
+
+def test_formula_refuses_a_sdist_that_is_not_the_tested_one():
+    d = meta("divan-cli", "0.2.0", "https://files/d.tar.gz", "a" * 64)
+    y = meta("PyYAML", "6.0.4", "https://files/y.tar.gz", "b" * 64)
+    assert "a" * 64 in render.render(d, y, "0.2.0", "a" * 64)
+    with pytest.raises(SystemExit):
+        render.render(d, y, "0.2.0", "c" * 64)

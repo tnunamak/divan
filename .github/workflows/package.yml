@@ -2,7 +2,8 @@ name: Package
 
 # Publishing a GitHub release (tag vX.Y.Z) builds divan-cli, publishes it to PyPI
 # (trusted publishing, environment "pypi"), attaches the files to the release and
-# updates the Homebrew tap. The tag must match the version in pyproject.toml.
+# updates the Homebrew tap. The tag must be vX.Y.Z and match the version in pyproject.toml.
+# The test job tests and builds one checkout; later jobs publish only those verified files.
 # To release: bump the version in pyproject.toml and src/divan/__init__.py, move the
 # CHANGELOG "Unreleased" notes under the new version, push, then
 #   gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>
@@ -18,27 +19,57 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
+      sha: ${{ steps.sha.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
+      sdist_sha256: ${{ steps.digests.outputs.sdist }}
+      wheel_sha256: ${{ steps.digests.outputs.wheel }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record the tested commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - name: Check the tag matches the package version
+      - name: Check the tag is vX.Y.Z and matches the package version
         id: version
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -eu
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag is not of the form vX.Y.Z"; exit 1
+          fi
           v=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
           i=$(python3 -c 'import re;print(re.search(r"__version__ = \"([^\"]+)\"", open("src/divan/__init__.py").read()).group(1))')
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$v" != "$tag" ] || [ "$i" != "$tag" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match pyproject $v / __version__ $i"; exit 1
+          want="${TAG#v}"
+          if [ "$v" != "$want" ] || [ "$i" != "$want" ]; then
+            echo "::error::tag $TAG does not match pyproject $v / __version__ $i"; exit 1
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - run: uv run python -m pytest -q
+      - name: Build sdist and wheel from this checkout
+        run: uv build --out-dir dist
+      - name: Record digests
+        id: digests
+        run: |
+          set -eu
+          set -- dist/*.tar.gz; [ "$#" = 1 ] && [ -f "$1" ] || exit 1
+          echo "sdist=$(sha256sum "$1" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          set -- dist/*.whl; [ "$#" = 1 ] && [ -f "$1" ] || exit 1
+          echo "wheel=$(sha256sum "$1" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
 
-  build-and-publish:
+  publish:
     needs: test
     runs-on: ubuntu-latest
     environment:
@@ -48,28 +79,55 @@ jobs:
       id-token: write
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ github.ref }}
-      - uses: astral-sh/setup-uv@v6
-      - name: Build sdist and wheel
-        run: uv build
+          name: dist
+          path: dist
+      - name: Verify the files are the ones that were tested
+        env:
+          SDIST_SHA256: ${{ needs.test.outputs.sdist_sha256 }}
+          WHEEL_SHA256: ${{ needs.test.outputs.wheel_sha256 }}
+        run: |
+          set -eu
+          set -- dist/*.tar.gz; [ "$#" = 1 ] && [ -f "$1" ] || exit 1
+          echo "$SDIST_SHA256  $1" | sha256sum -c -
+          set -- dist/*.whl; [ "$#" = 1 ] && [ -f "$1" ] || exit 1
+          echo "$WHEEL_SHA256  $1" | sha256sum -c -
+          [ "$(ls dist | wc -l)" = 2 ]
+      - name: Check the tag still points at the tested commit
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          TESTED_SHA: ${{ needs.test.outputs.sha }}
+        run: |
+          set -eu
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          refs=$(git ls-remote "https://github.com/${REPO}.git" "refs/tags/${TAG}" "refs/tags/${TAG}^{}")
+          now=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ {p=$1} !/\^\{\}$/ {d=$1} END {print (p != "" ? p : d)}')
+          if [ "$now" != "$TESTED_SHA" ]; then
+            echo "::error::tag $TAG moved after the tests ran"; exit 1
+          fi
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
       - name: Attach the files to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --clobber
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/* --repo "$REPO" --clobber
 
   homebrew:
-    needs: [test, build-and-publish]
+    needs: [test, publish]
     runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ needs.test.outputs.version }}
-      DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+    permissions:
+      contents: read
     steps:
       - name: Check for the tap deploy key
         id: key
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
           if [ -z "$DEPLOY_KEY" ]; then
             echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set; skipping the Homebrew tap update."
@@ -79,8 +137,14 @@ jobs:
           fi
       - uses: actions/checkout@v4
         if: steps.key.outputs.present == 'true'
-      - name: Fetch PyPI metadata (the new sdist can take a few minutes to appear)
+        with:
+          ref: ${{ needs.test.outputs.sha }}
+          persist-credentials: false
+      - name: Render the formula from the verified sdist (no key is loaded yet)
         if: steps.key.outputs.present == 'true'
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+          SDIST_SHA256: ${{ needs.test.outputs.sdist_sha256 }}
         run: |
           set -eu
           for i in $(seq 1 30); do
@@ -89,24 +153,28 @@ jobs:
           done
           test -s divan.json
           curl -fsS https://pypi.org/pypi/pyyaml/json -o pyyaml.json
-          python3 packaging/homebrew/render.py divan.json pyyaml.json "$VERSION" > divan.rb
+          mkdir -p out
+          python3 packaging/homebrew/render.py divan.json pyyaml.json "$VERSION" "$SDIST_SHA256" > out/divan.rb
+          cp packaging/homebrew/tap-readme.md out/tap-readme.md
       - uses: webfactory/ssh-agent@v0.9.0
         if: steps.key.outputs.present == 'true'
         with:
           ssh-private-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-      - name: Push the formula to the tap
+      - name: Push the formula to the tap (only git and cp run here, nothing from the repo)
         if: steps.key.outputs.present == 'true'
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -eu
           mkdir -p ~/.ssh && ssh-keyscan github.com >> ~/.ssh/known_hosts
-          git clone git@github.com:tnunamak/homebrew-divan.git tap
+          git -c core.hooksPath=/dev/null clone git@github.com:tnunamak/homebrew-divan.git tap
           mkdir -p tap/Formula
-          cp divan.rb tap/Formula/divan.rb
-          if [ ! -f tap/README.md ]; then cp packaging/homebrew/tap-readme.md tap/README.md; fi
+          cp out/divan.rb tap/Formula/divan.rb
+          if [ ! -f tap/README.md ]; then cp out/tap-readme.md tap/README.md; fi
           cd tap
           git config user.name "divan release"
           git config user.email "noreply@github.com"
           git add -A
           if git diff --cached --quiet; then echo "tap already up to date"; exit 0; fi
-          git commit -m "divan $VERSION"
-          git push origin HEAD
+          git -c core.hooksPath=/dev/null commit -m "divan $VERSION"
+          git -c core.hooksPath=/dev/null push origin HEAD
