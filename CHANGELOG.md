@@ -12,6 +12,12 @@ All notable changes to divan are recorded here. The format follows
 
 ### Fixed
 
+- Release: tests and build run on one checkout; the publish job verifies the tested files' digests and that the tag still names the tested commit, with no repo code in it; the Homebrew job renders from the tested commit and sdist digest and loads the tap key only after rendering. Tags must be exactly `vX.Y.Z`.
+- `install.sh` runs everything inside `main()`, so a truncated download does nothing, and saves the uv installer to a temporary file instead of piping it into a shell.
+- Every hook run has a hard 3 s deadline (no output, exit 0), covering a stdin that never closes and slow transcript reads.
+- Hook flags are one marker file each, so overlapping hooks cannot erase each other's `found`, `researched` or `landed`.
+- `divan agent setup --remove` removes only what setup added (plugin included); a plugin you installed yourself is left alone. An "already" reply is recognised per agent and never recorded as divan's.
+- `divan land` pushes to the corpus's `branch` (new optional setting) or the remote's default branch, never the local upstream's; it stops if the default cannot be read.
 - Hooks say "once" only once: a deny or block needs a durable per-session marker won atomically; with no session id, an unwritable state folder or a lost race the hook allows silently. Web search in a helper agent is no longer denied. Hook input is capped at 1 MB and the Codex rollout scan is bounded (tail, 4 MB, 1 s).
 - `divan join` accepts only https and ssh addresses unless `--allow-local` is given, and clones without system or global git hooks.
 - Concurrent config edits (`divan agent set`, `divan join`) take turns and refuse to overwrite a file that changed underneath them.
