@@ -143,7 +143,7 @@ Undeclared files belong to no collection and stay searchable. Indexing skips onl
 
 ## Commands
 
-- `divan find QUERY [--corpus C] [--collection X] [--all] [-n 8] [--json]` ranked search (SQLite FTS5, Porter stemming; title/tags/body weight 6/4/1). Results are grouped per corpus, never blended. Files one folder deep outrank deeper ones (x0.6), times the collection weight. `INDEX*.md`, `README.md` and `_template.md` are not indexed.
+- `divan find QUERY [--corpus C] [--collection X] [--all] [-n 8] [--json]` ranked search (SQLite FTS5, Porter stemming; title/tags/body weight 6/4/1). Results are grouped per corpus, never blended. Files one folder deep outrank deeper ones (x0.6), times the collection weight.
 - `divan new --title T [--corpus C] [--collection X] [--dir SUB] [--var key=value]` create an entry; refuses to overwrite; prints the path.
 - `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
