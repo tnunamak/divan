@@ -18,7 +18,7 @@ exit ${STUB_EXIT:-0}
 def box(tmp_path):
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    for n in ("claude", "codex"):
+    for n in ("claude", "codex", "agy"):
         f = bin_ / n
         f.write_text(STUB)
         f.chmod(f.stat().st_mode | stat.S_IEXEC)
@@ -54,6 +54,8 @@ def test_json_plan_changes_nothing(box):
         ["plugin", "marketplace", "add", "tnunamak/divan"], ["plugin", "install", "divan@divan"]]
     assert [c[1:] for c in cl["codex"]["commands"]] == [
         ["plugin", "marketplace", "add", "tnunamak/divan"], ["plugin", "add", "divan@divan"]]
+    assert [c[1:] for c in cl["antigravity"]["commands"]] == [
+        ["plugin", "install", "https://github.com/tnunamak/divan"]]
     assert plan["fallback"] == "npx skills add tnunamak/divan -g"
     # only the read-only listing ran, never an install
     assert all("install" not in c and " add " not in c for c in box.calls())
@@ -71,15 +73,16 @@ def test_setup_runs_each_agents_own_install(box):
     calls = [c for c in box.calls() if "plugin list" not in c]
     assert calls == [
         "claude plugin marketplace add tnunamak/divan", "claude plugin install divan@divan",
-        "codex plugin marketplace add tnunamak/divan", "codex plugin add divan@divan"]
+        "codex plugin marketplace add tnunamak/divan", "codex plugin add divan@divan",
+        "agy plugin install https://github.com/tnunamak/divan"]
     assert "npx skills add tnunamak/divan -g" in r.stdout and "/hooks" in r.stdout
 
 
 def test_setup_is_idempotent(box):
-    box.listing.write_text(json.dumps([{"id": "divan@divan"}]))
+    box.listing.write_text(json.dumps([{"id": "divan@divan", "name": "divan"}]))
     (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)
     r = box.run("-y")
-    assert r.returncode == 0 and r.stdout.count("already set up") == 2
+    assert r.returncode == 0 and r.stdout.count("already set up") == 3
     assert not any(c.split(" ", 2)[1:2] == ["plugin"] and c.split(" ")[2] != "list" for c in box.calls())
 
 
@@ -95,10 +98,22 @@ def test_client_flag_limits_and_remove(box):
 
 def test_missing_agent_is_skipped_and_named_missing_is_an_error(box):
     (box.bin / "codex").unlink()
+    (box.bin / "agy").unlink()
     r = box.run("--status", path=str(box.bin))
-    assert "codex: not installed on this machine" in r.stdout
+    assert "codex: not installed on this machine" in r.stdout and "antigravity: not installed" in r.stdout
     r = box.run("-y", "--client", "codex", path=str(box.bin))
     assert r.returncode == 2 and "not found" in r.stderr
+
+
+def test_antigravity_alone_and_remove(box):
+    r = box.run("-y", "--client", "antigravity")
+    assert r.returncode == 0
+    assert [c for c in box.calls() if "list" not in c] == ["agy plugin install https://github.com/tnunamak/divan"]
+    box.log.write_text("")
+    box.listing.write_text(json.dumps([{"name": "divan"}]))
+    r = box.run("-y", "--remove", "--client", "antigravity")
+    assert r.returncode == 0
+    assert [c for c in box.calls() if "list" not in c] == ["agy plugin uninstall divan"]
 
 
 def test_failed_install_reports_and_exits_nonzero(box):

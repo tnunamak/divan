@@ -11,9 +11,9 @@ import tomllib
 from pathlib import Path
 
 from .config import DEFAULT_CONFIG, ConfigError
+from .tomledit import q as _q, set_key, table_span as _table_span, write_checked
 
 DEFAULT_HOME = "~/divan"
-HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
 
 
 def default_name(url: str) -> str:
@@ -23,22 +23,6 @@ def default_name(url: str) -> str:
     if not name:
         raise ConfigError(f"cannot derive a corpus name from '{url}'; pass --name")
     return name
-
-
-def _q(s: str) -> str:
-    return json.dumps(s, ensure_ascii=False)
-
-
-def _table_span(lines: list[str], table: str):
-    """(header_index, end_index) of `[table]`, end exclusive; None if absent."""
-    for i, ln in enumerate(lines):
-        m = HEADER.match(ln)
-        if m and not ln.lstrip().startswith("[[") and m.group(1).replace(" ", "") == table:
-            j = i + 1
-            while j < len(lines) and not HEADER.match(lines[j]):
-                j += 1
-            return i, j
-    return None
 
 
 def _array_end(text: str, start: int) -> int:
@@ -96,16 +80,6 @@ def _add_to_default_profile(text: str, name: str) -> str:
     return "".join(lines)
 
 
-def _add_author(text: str, author: str) -> str:
-    lines = text.splitlines(keepends=True)
-    span = _table_span([l.rstrip("\n") for l in lines], "vars")
-    if span is None:
-        sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-        return text + sep + f"[vars]\nauthor = {_q(author)}\n"
-    lines.insert(span[0] + 1, f"author = {_q(author)}\n")
-    return "".join(lines)
-
-
 def register(cfg: Path, name: str, path: Path, remote: str, author: str | None) -> list[str]:
     """Add the corpus (and default-profile entry, author) to the config; returns what changed."""
     text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
@@ -122,33 +96,25 @@ def register(cfg: Path, name: str, path: Path, remote: str, author: str | None) 
                               "pass --name to register this one under another name")
     else:
         sep = "" if not new or new.endswith("\n\n") else ("\n" if new.endswith("\n") else "\n\n")
-        new += sep + f"[corpora.{name}]\npath = {_q(str(path))}\nremote = {_q(remote)}\n"
+        key = name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else _q(name)
+        new += sep + f"[corpora.{key}]\npath = {_q(str(path))}\nremote = {_q(remote)}\n"
         done.append("registered corpus")
     prof = before.get("profiles", {}).get("default")
     if prof is not None and name not in prof.get("corpora", []):
         new = _add_to_default_profile(new, name)
         done.append("added to profile 'default'")
     if author and "author" not in before.get("vars", {}):
-        new = _add_author(new, author)
+        new = set_key(new, "vars", "author", _q(author))
         done.append(f"set author = {author}")
     if new == text:
         return done
-    try:
-        after = tomllib.loads(new)
-    except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f"could not edit {cfg} safely ({e}); add the corpus by hand") from e
     exp = json.loads(json.dumps(before))
     exp.setdefault("corpora", {}).setdefault(name, {"path": str(path), "remote": remote})
     if prof is not None and name not in prof.get("corpora", []):
         exp["profiles"]["default"].setdefault("corpora", []).append(name)
     if author and "author" not in before.get("vars", {}):
         exp.setdefault("vars", {})["author"] = author
-    if after != exp:
-        raise ConfigError(f"could not edit {cfg} safely; add the corpus by hand")
-    cfg.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cfg.with_name(cfg.name + f".{os.getpid()}.tmp")
-    tmp.write_text(new, encoding="utf-8")
-    os.replace(tmp, cfg)
+    write_checked(cfg, text, new, exp)
     return done
 
 

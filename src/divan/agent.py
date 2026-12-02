@@ -13,6 +13,7 @@ from pathlib import Path
 from .config import ConfigError
 
 SOURCE = "tnunamak/divan"
+SOURCE_URL = "https://github.com/tnunamak/divan"
 PLUGIN = "divan@divan"
 FALLBACK = f"npx skills add {SOURCE} -g"
 
@@ -27,9 +28,12 @@ class Client:
     def installed(self) -> bool | None:
         """True/False from the agent's own listing; None when it cannot be read."""
         try:
-            if self.name == "claude":
+            if self.name in ("claude", "antigravity"):
                 r = subprocess.run(self.cmd("plugin", "list", "--json"), capture_output=True, text=True, timeout=30)
-                return r.returncode == 0 and any(p.get("id") == PLUGIN for p in json.loads(r.stdout))
+                if r.returncode != 0:
+                    return False
+                key, want = ("id", PLUGIN) if self.name == "claude" else ("name", "divan")
+                return any(p.get(key) == want for p in json.loads(r.stdout))
             # `codex plugin list` queries remote marketplaces and can hang for minutes offline,
             # so read the install cache instead (a read, never a write).
             home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
@@ -47,6 +51,10 @@ CLIENTS = {
                     add=[["plugin", "marketplace", "add", SOURCE], ["plugin", "add", PLUGIN]],
                     remove=[["plugin", "remove", PLUGIN], ["plugin", "marketplace", "remove", "divan"]],
                     note="Codex asks you to review new hooks once: open /hooks in Codex and trust the divan hooks."),
+    "antigravity": Client("antigravity", "agy",
+                          add=[["plugin", "install", SOURCE_URL]],
+                          remove=[["plugin", "uninstall", "divan"]],
+                          note="Start a new Antigravity session to load the hooks."),
 }
 
 

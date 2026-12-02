@@ -2,13 +2,14 @@
 
 The hook never breaks the agent: every failure path exits 0 with no output.
 It makes no network calls and writes only small per-session state files under
-the XDG state dir.
+the XDG state dir. Each behaviour can be changed or turned off in the `[agent]`
+table of the user config (see settings.py), or all at once with DIVAN_AGENT=off.
 
 Behaviour, by event:
   SessionStart  add the standing rule and the corpora this profile sees.
   PreToolUse    on a web research tool, deny the first call if `divan find` has not run.
   PostToolUse   record `divan find`, `divan land`, and web research (reminder once).
-  PreCompact    if research happened and nothing was landed, remind.
+  PreCompact    if research happened and nothing was landed, remind. (Not in Antigravity.)
   Stop          if research happened and nothing was landed, block once.
 """
 import hashlib
@@ -17,10 +18,18 @@ import os
 import re
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
+from . import settings
+
+AGENTS = ("claude", "codex", "antigravity")
 PRUNE_AFTER = 14 * 86400
-WEB_TOOLS = {"websearch", "webfetch", "web_search", "web_fetch"}
+WEB_TOOLS = {
+    "claude": {"websearch", "webfetch"},
+    "codex": {"websearch", "webfetch", "web_search", "web_fetch"},
+    "antigravity": {"search_web", "read_url_content"},
+}
 FIND_RE = re.compile(r"(?:^|[\s;&|(])divan\s+find\b")
 LAND_RE = re.compile(r"(?:^|[\s;&|(])divan\s+land\b")
 
@@ -28,23 +37,20 @@ RULE = ("Before web research, run `divan find \"<topic>\"` to see what is alread
         "Save durable findings about the world (not your own project's work) with `divan new` and `divan land`.")
 
 
+def change_line(key: str) -> str:
+    return f"To change this: divan agent set {key} remind (or off)"
+
+
+def off_line(key: str) -> str:
+    return f"To turn this off: divan agent set {key} off"
+
+
 def state_dir() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(base) / "divan" / "hooks"
 
 
-def _sid(data: dict) -> str:
-    raw = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id") or "")
-    if not raw:
-        return ""
-    if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw):
-        return raw
-    return hashlib.sha1(raw.encode()).hexdigest()[:20]
-
-
 class State:
-    KEYS = ("found", "researched", "landed", "reminded", "denied", "blocked")
-
     def __init__(self, agent: str, sid: str):
         self.path = state_dir() / f"{agent}-{sid}.json" if sid else None
         self.d = {}
@@ -82,20 +88,29 @@ def prune(now: float | None = None) -> None:
 
 # ---- per-agent field shims -------------------------------------------------
 
-def tool_name(data: dict) -> str:
-    return str(data.get("tool_name") or data.get("toolName") or "")
+@dataclass
+class Event:
+    agent: str
+    sid: str
+    tool: str          # tool name as the agent reports it
+    command: str       # shell command, if the tool is a shell tool
+    ok: bool           # the tool call succeeded (PostToolUse)
+    transcript: str
+    continuing: bool   # a stop hook already kept the agent going (loop guard)
+    subagent: bool
+
+    @property
+    def web(self) -> bool:
+        return self.tool.lower() in WEB_TOOLS[self.agent]
 
 
-def is_web_tool(name: str) -> bool:
-    return name.lower() in WEB_TOOLS
-
-
-def command_of(data: dict) -> str:
-    ti = data.get("tool_input") or data.get("toolInput") or {}
-    if isinstance(ti, str):
-        return ti
-    c = ti.get("command") or ti.get("cmd") or ""
-    return " ".join(map(str, c)) if isinstance(c, list) else str(c)
+def _sid(raw) -> str:
+    raw = str(raw or "")
+    if not raw:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw):
+        return raw
+    return hashlib.sha1(raw.encode()).hexdigest()[:20]
 
 
 def _exit_code(v):
@@ -115,31 +130,84 @@ def _exit_code(v):
     return None
 
 
-def succeeded(data: dict) -> bool:
-    resp = data.get("tool_response", data.get("toolResponse"))
+def _claude_like(agent: str, d: dict) -> Event:
+    """Claude Code and Codex: snake_case fields, tool_name/tool_input/tool_response."""
+    ti = d.get("tool_input") or d.get("toolInput") or {}
+    if isinstance(ti, str):
+        cmd = ti
+    else:
+        c = ti.get("command") or ti.get("cmd") or ""
+        cmd = " ".join(map(str, c)) if isinstance(c, list) else str(c)
+    resp = d.get("tool_response", d.get("toolResponse"))
+    ok = True
     if isinstance(resp, dict) and (resp.get("is_error") or resp.get("isError") or resp.get("interrupted")):
-        return False
-    code = _exit_code(resp)
-    return code in (None, 0)
+        ok = False
+    elif _exit_code(resp) not in (None, 0):
+        ok = False
+    return Event(agent, _sid(d.get("session_id") or d.get("sessionId") or d.get("conversation_id")),
+                 str(d.get("tool_name") or d.get("toolName") or ""), cmd, ok,
+                 str(d.get("transcript_path") or ""), bool(d.get("stop_hook_active")),
+                 bool(d.get("agent_id")))
 
 
-def native_web_search(data: dict) -> bool:
+def _antigravity(d: dict) -> Event:
+    """Antigravity: camelCase protojson; toolCall {name, args}; `error` set when the tool failed."""
+    tc = d.get("toolCall") or {}
+    args = tc.get("args") or {}
+    cmd = args.get("CommandLine") or args.get("command") or ""
+    return Event("antigravity", _sid(d.get("conversationId")), str(tc.get("name") or ""), str(cmd),
+                 not d.get("error"), str(d.get("transcriptPath") or ""),
+                 bool(d.get("continuationActive")), bool(d.get("parentConversationId")))
+
+
+def parse(agent: str, d: dict) -> Event:
+    return _antigravity(d) if agent == "antigravity" else _claude_like(agent, d)
+
+
+def native_web_search(ev: Event) -> bool:
     """Codex's hosted web search skips hooks; it shows only in the rollout file."""
-    p = data.get("transcript_path")
-    if not p:
+    if not ev.transcript:
         return False
     try:
-        with open(p, "rb") as f:
+        with open(ev.transcript, "rb") as f:
             return b'"web_search_call"' in f.read()
     except OSError:
         return False
 
 
-# ---- output ----------------------------------------------------------------
+# ---- output, per agent -----------------------------------------------------
 
-def _context(event: str, text: str) -> dict:
+def out_context(agent: str, event: str, text: str):
+    """Text the agent's model sees. Antigravity only accepts injected steps at session start."""
+    if agent == "antigravity":
+        if event == "SessionStart":
+            return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+        return None
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
+
+def out_deny(agent: str, reason: str):
+    if agent == "antigravity":
+        return {"decision": "deny", "reason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def out_remind_tool(agent: str, text: str):
+    if agent == "antigravity":
+        return {"decision": "allow", "reason": text}
+    return out_context(agent, "PreToolUse", text)
+
+
+def out_block_stop(agent: str, reason: str):
+    return {"decision": "continue" if agent == "antigravity" else "block", "reason": reason}
+
+
+def out_note_to_user(agent: str, text: str):
+    return None if agent == "antigravity" else {"systemMessage": text}
+
+
+# ---- handlers --------------------------------------------------------------
 
 def _corpora_line() -> str:
     try:
@@ -154,79 +222,96 @@ def _corpora_line() -> str:
             "Run `divan guide <corpus>` before writing to one.")
 
 
-def session_start(data, st, agent):
+def session_start(ev, st, cfg):
     prune()
+    if not cfg["session_note"]:
+        return None
     lines = ["divan knowledge base is installed.", RULE]
     c = _corpora_line()
     if c:
         lines.append(c)
-    return _context("SessionStart", "\n".join(lines))
+    extra = settings.note_extra_text(cfg["note_extra"])
+    if extra:
+        lines.append(extra)
+    return out_context(ev.agent, "SessionStart", "\n".join(lines))
 
 
-def pre_tool_use(data, st, agent):
-    if not is_web_tool(tool_name(data)) or st.get("found") or st.get("denied"):
+def pre_tool_use(ev, st, cfg):
+    mode = cfg["search_first"]
+    if mode == "off" or not ev.web or st.get("found") or st.get("denied"):
         return None
     st.set("denied")
-    return {"hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": (
-            "Run `divan find \"<topic>\"` first to see what the knowledge base already holds, "
-            "then retry this call. This check happens once per session.")}}
+    if mode == "remind":
+        return out_remind_tool(ev.agent, "Reminder: run `divan find \"<topic>\"` before web research, "
+                               "so you do not redo what the knowledge base already holds. "
+                               + off_line("search_first"))
+    return out_deny(ev.agent, (
+        "Run `divan find \"<topic>\"` first to see what the knowledge base already holds, "
+        "then retry this call. This check happens once per session. " + change_line("search_first")))
 
 
-def post_tool_use(data, st, agent):
-    name = tool_name(data)
-    if is_web_tool(name):
+def post_tool_use(ev, st, cfg):
+    if ev.web:
         st.set("researched")
-        if not st.get("reminded"):
+        if cfg["capture_reminder"] and not st.get("reminded"):
             st.set("reminded")
-            return _context("PostToolUse",
-                            "You did web research. Before finishing, save durable findings with "
-                            "`divan new` + `divan land` (run `divan guide <corpus>` first).")
+            return out_context(ev.agent, "PostToolUse",
+                               "You did web research. Before finishing, save durable findings with "
+                               "`divan new` + `divan land` (run `divan guide <corpus>` first). "
+                               + off_line("capture_reminder"))
         return None
-    cmd = command_of(data)
-    if cmd and succeeded(data):
-        if FIND_RE.search(cmd):
+    if ev.command and ev.ok:
+        if FIND_RE.search(ev.command):
             st.set("found")
-        if LAND_RE.search(cmd):
+        if LAND_RE.search(ev.command):
             st.set("landed")
     return None
 
 
-def pre_compact(data, st, agent):
-    if st.get("researched") and not st.get("landed"):
-        return {"systemMessage": "divan: research happened this session and nothing was landed. "
-                "Capture durable findings with `divan new` + `divan land` before context is lost."}
+def pre_compact(ev, st, cfg):
+    if cfg["compact_reminder"] and st.get("researched") and not st.get("landed"):
+        return out_note_to_user(ev.agent, "divan: research happened this session and nothing was landed. "
+                                "Capture durable findings with `divan new` + `divan land` before context is lost. "
+                                + off_line("compact_reminder"))
     return None
 
 
-def stop(data, st, agent):
-    if data.get("stop_hook_active") or data.get("agent_id") or st.get("blocked"):
+def stop(ev, st, cfg):
+    mode = cfg["stop_gate"]
+    if mode == "off" or ev.continuing or ev.subagent or st.get("blocked"):
         return None
-    if agent == "codex" and not st.get("researched") and native_web_search(data):
+    if ev.agent == "codex" and not st.get("researched") and native_web_search(ev):
         st.set("researched")
-    if st.get("researched") and not st.get("landed"):
-        st.set("blocked")
-        return {"decision": "block", "reason": (
-            "You did research this session and landed nothing. Capture the durable findings with "
-            "`divan new` + `divan land`, or say in one sentence why nothing here is durable, then finish.")}
-    return None
+    if not (st.get("researched") and not st.get("landed")):
+        return None
+    st.set("blocked")
+    if mode == "remind":
+        return out_note_to_user(ev.agent, "divan: you did research this session and nothing was landed. "
+                                "Save durable findings with `divan new` + `divan land`. " + off_line("stop_gate"))
+    return out_block_stop(ev.agent, (
+        "You did research this session and landed nothing. Capture the durable findings with "
+        "`divan new` + `divan land`, or say in one sentence why nothing here is durable, then finish. "
+        + change_line("stop_gate")))
 
 
 HANDLERS = {"SessionStart": session_start, "PreToolUse": pre_tool_use, "PostToolUse": post_tool_use,
             "PreCompact": pre_compact, "Stop": stop}
 
 
-def run(agent: str, event: str, raw: str) -> dict | None:
+def run(agent: str, event: str, raw: str, env=os.environ) -> dict | None:
     """Pure-ish entry point: returns the JSON object to print, or None."""
     h = HANDLERS.get(event)
-    if h is None:
+    if h is None or agent not in AGENTS:
         return None
     try:
+        cfg = settings.values(env)
+        if not cfg["enabled"]:
+            return None
         data = json.loads(raw) if raw.strip() else {}
         if not isinstance(data, dict):
             return None
-        return h(data, State(agent, _sid(data)), agent)
+        ev = parse(agent, data)
+        return h(ev, State(agent, ev.sid), cfg)
     except Exception:
         return None
 
@@ -237,6 +322,9 @@ def main(agent: str, event: str) -> int:
     except Exception:
         raw = ""
     out = run(agent, event, raw)
-    if out:
+    if out is None and agent == "antigravity":
+        # Antigravity's contract wants a JSON object on every call; PreToolUse needs a decision.
+        out = {"decision": "allow"} if event == "PreToolUse" else {}
+    if out is not None:
         sys.stdout.write(json.dumps(out))
     return 0

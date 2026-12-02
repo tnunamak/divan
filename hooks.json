@@ -1,0 +1,18 @@
+{
+  "divan": {
+    "SessionStart": [
+      { "type": "command", "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook antigravity SessionStart", "timeout": 15 }
+    ],
+    "PreToolUse": [
+      { "matcher": "search_web|read_url_content",
+        "hooks": [ { "type": "command", "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook antigravity PreToolUse", "timeout": 15 } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "run_command|search_web|read_url_content",
+        "hooks": [ { "type": "command", "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook antigravity PostToolUse", "timeout": 15 } ] }
+    ],
+    "Stop": [
+      { "type": "command", "command": "command -v divan >/dev/null 2>&1 || exit 0; exec divan hook antigravity Stop", "timeout": 15 }
+    ]
+  }
+}
