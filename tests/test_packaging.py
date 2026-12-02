@@ -191,16 +191,19 @@ def _fake_bin(tmp_path, curl_body=""):
     for name in ("uv", "curl", "wget", "divan", "sh2"):
         f = bin_ / name
         body = curl_body if name == "curl" else ""
-        f.write_text(f'#!/bin/sh\\necho "{name} $*" >> "{log}"\\n{body}\\n'.replace("\\\\n", "\n"))
+        f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n{body}\n')
         f.chmod(f.stat().st_mode | stat.S_IEXEC)
     return bin_, log
 
 
 def test_truncated_installer_runs_nothing(tmp_path):
     text = (ROOT / "install.sh").read_text()
-    last_line = text.rindex("\nmain ") + 1
-    cuts = sorted({int(len(text[:last_line]) * f / 40) for f in range(1, 41)} | {last_line, last_line + 2})
+    cuts = sorted({int(len(text) * f / 40) for f in range(1, 40)} | set(range(max(1, len(text) - 200), len(text))))
     bin_, log = _fake_bin(tmp_path)
+    full_env = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path), "XDG_BIN_HOME": str(bin_)}
+    subprocess.run(["sh", str(ROOT / "install.sh")], env=full_env, capture_output=True, text=True)
+    assert "uv tool" in log.read_text(), "harness check: the complete script must call the fake uv"
+    log.write_text("")
     for n in cuts:
         part = tmp_path / "part.sh"
         part.write_text(text[:n])
@@ -227,5 +230,5 @@ def test_installer_has_no_pipe_to_sh_and_runs_main_last():
     text = (ROOT / "install.sh").read_text()
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     assert "| sh" not in code and "|sh" not in code
-    assert text.rstrip().splitlines()[-1] == 'main "$@"'
+    assert text.endswith("\n}") and "\n{\nset -eu" in text  # one group, closing brace is the last byte
     assert "trap cleanup EXIT" in text and "mktemp" in text

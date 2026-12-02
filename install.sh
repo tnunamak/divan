@@ -1,6 +1,8 @@
 #!/bin/sh
-# Install divan: curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh
-# Everything runs inside main(), called on the last line: a truncated download runs nothing.
+# Install divan: curl -fsSLo install.sh https://raw.githubusercontent.com/tnunamak/divan/main/install.sh && sh install.sh
+# The whole script is one { ... } group: the shell parses all of it before running any of it,
+# so a download cut at any byte is a syntax error and runs nothing.
+{
 set -eu
 
 PACKAGE="divan-cli"
@@ -100,3 +102,4 @@ main() {
 }
 
 main "$@"
+}

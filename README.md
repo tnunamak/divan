@@ -11,12 +11,14 @@ uv tool install divan-cli          # or: pipx install divan-cli
 uvx --from divan-cli divan --help  # run once without installing
 ```
 
-One line that installs uv first if you lack it (it does not edit your shell rc files; it tells you how to add the folder to PATH). Add `--agents` to also run `divan agent setup -y`:
+The installer sets up uv first if you lack it (it does not edit your shell rc files; it tells you how to add the folder to PATH). Download it, then run it. Add `--agents` to also run `divan agent setup -y`:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh -s -- --agents
+curl -fsSLo install.sh https://raw.githubusercontent.com/tnunamak/divan/main/install.sh && sh install.sh
+sh install.sh --agents
 ```
+
+The one-line pipe works too (`curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh`). The script is written so a download cut short fails to parse and runs nothing, but downloading first lets you read it and know the whole file arrived.
 
 Homebrew:
 
