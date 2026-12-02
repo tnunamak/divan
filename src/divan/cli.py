@@ -244,6 +244,11 @@ def cmd_join(ctx, a):
     return join(a.url, a.path, a.name, a.author)
 
 
+def cmd_agent_setup(ctx, a):
+    from .agent import setup
+    return setup(a.status, a.json, a.client, a.yes, a.remove)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="divan", description="Search and write markdown knowledge-base repos.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -304,6 +309,16 @@ def build_parser():
     p.add_argument("--name", help="corpus name (default: the repo name)")
     p.add_argument("--author", help="set [vars] author, used by `divan new`, if not already set")
     p.set_defaults(fn=cmd_join, needs_config=False)
+
+    p = sub.add_parser("agent", help="set up your coding agents")
+    asub = p.add_subparsers(dest="agent_cmd", required=True)
+    p = asub.add_parser("setup", help="install the divan plugin into each detected agent (Claude Code, Codex)")
+    p.add_argument("--status", action="store_true", help="show what is installed, change nothing")
+    p.add_argument("--json", action="store_true", help="print the plan as JSON, change nothing")
+    p.add_argument("--client", action="append", choices=["claude", "codex"], help="only this agent (repeatable)")
+    p.add_argument("-y", "--yes", action="store_true", help="do not ask before running")
+    p.add_argument("--remove", action="store_true", help="uninstall the plugin instead")
+    p.set_defaults(fn=cmd_agent_setup, needs_config=False)
 
     p = sub.add_parser("hook", help="agent hook entry point (called by the plugin; reads JSON on stdin)")
     p.add_argument("agent", choices=["claude", "codex"])

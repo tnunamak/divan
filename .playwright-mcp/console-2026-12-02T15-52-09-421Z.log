@@ -1,0 +1,16 @@
+[     384ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'ambient-light-sensor'. @ :0
+[     384ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'battery'. @ :0
+[     384ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'document-domain'. @ :0
+[     384ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'execution-while-not-rendered'. @ :0
+[     384ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'execution-while-out-of-viewport'. @ :0
+[     384ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'web-share'. @ :0
+[     407ms] [ERROR] Failed to load resource: net::ERR_CONNECTION_REFUSED @ https://analytics.python.org/js/pa-Z-QYGvOKHwfKWak0xljXn.js:0
+[     407ms] [ERROR] Failed to load resource: net::ERR_CONNECTION_REFUSED @ https://media.ethicalads.io/media/client/v1.4.0/ethicalads.min.js:0
+[    6497ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'ambient-light-sensor'. @ :0
+[    6497ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'battery'. @ :0
+[    6497ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'document-domain'. @ :0
+[    6497ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'execution-while-not-rendered'. @ :0
+[    6497ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'execution-while-out-of-viewport'. @ :0
+[    6497ms] [WARNING] Error with Permissions-Policy header: Unrecognized feature: 'web-share'. @ :0
+[    6501ms] [ERROR] Failed to load resource: net::ERR_CONNECTION_REFUSED @ https://analytics.python.org/js/pa-Z-QYGvOKHwfKWak0xljXn.js:0
+[    6501ms] [ERROR] Failed to load resource: net::ERR_CONNECTION_REFUSED @ https://media.ethicalads.io/media/client/v1.4.0/ethicalads.min.js:0

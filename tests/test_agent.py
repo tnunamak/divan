@@ -1,0 +1,112 @@
+"""divan agent setup, against stub `claude` and `codex` binaries that log their arguments."""
+import json
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+STUB = """#!/bin/sh
+echo "$0 $@" >> "$STUB_LOG"
+if [ "$1 $2" = "plugin list" ] && [ -n "$STUB_LIST" ]; then cat "$STUB_LIST"; fi
+exit ${STUB_EXIT:-0}
+"""
+
+
+@pytest.fixture
+def box(tmp_path):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for n in ("claude", "codex"):
+        f = bin_ / n
+        f.write_text(STUB)
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "log"
+    log.write_text("")
+    codex_home = tmp_path / "codexhome"
+    listing = tmp_path / "list.json"
+    listing.write_text("[]")
+
+    def run(*args, path=None, extra=None):
+        env = {"PATH": path if path is not None else f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path),
+               "STUB_LOG": str(log), "STUB_LIST": str(listing), "CODEX_HOME": str(codex_home),
+               **(extra or {})}
+        env["PYTHONPATH"] = os.pathsep.join(sys.path)
+        return subprocess.run([sys.executable, "-m", "divan", "agent", "setup", *args], env=env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    class B:
+        pass
+
+    b = B()
+    b.run, b.log, b.codex_home, b.listing, b.bin = run, log, codex_home, listing, bin_
+    b.calls = lambda: [os.path.basename(l.split(" ", 1)[0]) + " " + l.split(" ", 1)[1].strip() for l in log.read_text().splitlines()]
+    return b
+
+
+def test_json_plan_changes_nothing(box):
+    r = box.run("--json")
+    assert r.returncode == 0
+    plan = json.loads(r.stdout)
+    cl = {c["name"]: c for c in plan["clients"]}
+    assert [c[1:] for c in cl["claude"]["commands"]] == [
+        ["plugin", "marketplace", "add", "tnunamak/divan"], ["plugin", "install", "divan@divan"]]
+    assert [c[1:] for c in cl["codex"]["commands"]] == [
+        ["plugin", "marketplace", "add", "tnunamak/divan"], ["plugin", "add", "divan@divan"]]
+    assert plan["fallback"] == "npx skills add tnunamak/divan -g"
+    # only the read-only listing ran, never an install
+    assert all("install" not in c and " add " not in c for c in box.calls())
+
+
+def test_setup_without_yes_refuses_non_interactively(box):
+    r = box.run()
+    assert r.returncode == 1 and "-y" in r.stderr
+    assert not any("install" in c for c in box.calls())
+
+
+def test_setup_runs_each_agents_own_install(box):
+    r = box.run("-y")
+    assert r.returncode == 0, r.stderr
+    calls = [c for c in box.calls() if "plugin list" not in c]
+    assert calls == [
+        "claude plugin marketplace add tnunamak/divan", "claude plugin install divan@divan",
+        "codex plugin marketplace add tnunamak/divan", "codex plugin add divan@divan"]
+    assert "npx skills add tnunamak/divan -g" in r.stdout and "/hooks" in r.stdout
+
+
+def test_setup_is_idempotent(box):
+    box.listing.write_text(json.dumps([{"id": "divan@divan"}]))
+    (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)
+    r = box.run("-y")
+    assert r.returncode == 0 and r.stdout.count("already set up") == 2
+    assert not any(c.split(" ", 2)[1:2] == ["plugin"] and c.split(" ")[2] != "list" for c in box.calls())
+
+
+def test_client_flag_limits_and_remove(box):
+    r = box.run("-y", "--client", "codex")
+    assert r.returncode == 0 and not any(c.startswith("claude") for c in box.calls())
+    (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)
+    box.log.write_text("")
+    r = box.run("-y", "--remove", "--client", "codex")
+    assert r.returncode == 0
+    assert box.calls() == ["codex plugin remove divan@divan", "codex plugin marketplace remove divan"]
+
+
+def test_missing_agent_is_skipped_and_named_missing_is_an_error(box):
+    (box.bin / "codex").unlink()
+    r = box.run("--status", path=str(box.bin))
+    assert "codex: not installed on this machine" in r.stdout
+    r = box.run("-y", "--client", "codex", path=str(box.bin))
+    assert r.returncode == 2 and "not found" in r.stderr
+
+
+def test_failed_install_reports_and_exits_nonzero(box):
+    r = box.run("-y", extra={"STUB_EXIT": "1"})
+    assert r.returncode == 1 and "failed" in r.stderr
+
+
+def test_status_changes_nothing(box):
+    r = box.run("--status")
+    assert r.returncode == 0 and "claude: divan plugin not installed" in r.stdout
+    assert not any("install" in c or " add " in c for c in box.calls())

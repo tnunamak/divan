@@ -1,0 +1,218 @@
+- generic [active] [ref=e1]:
+  - link "Skip to main content" [ref=e2] [cursor=pointer]:
+    - /url: "#content"
+  - banner [ref=e3]:
+    - generic [ref=e5]:
+      - generic [ref=e6]:
+        - link [ref=e8] [cursor=pointer]:
+          - /url: /
+          - img "PyPI" [ref=e9]
+        - search [ref=e10]:
+          - generic [ref=e11]: Search PyPI
+          - textbox "Search PyPI" [ref=e12]:
+            - /placeholder: Type '/' to search projects
+          - button "Search" [ref=e13]
+      - generic [ref=e17]:
+        - navigation "Main navigation" [ref=e18]:
+          - list [ref=e19]:
+            - listitem [ref=e20]:
+              - link "Blog" [ref=e21] [cursor=pointer]:
+                - /url: https://blog.pypi.org
+            - listitem [ref=e22]:
+              - link "Docs" [ref=e23] [cursor=pointer]:
+                - /url: https://docs.pypi.org/
+            - listitem [ref=e24]:
+              - link "Log in" [ref=e25] [cursor=pointer]:
+                - /url: /account/login/?next=https%3A%2F%2Fpypi.org%2Faccount%2Flogin%2F%3Fnext%3D%252Fmanage%252Faccount%252Fpublishing%252F
+            - listitem [ref=e26]:
+              - link "Register" [ref=e27] [cursor=pointer]:
+                - /url: /account/register/
+        - navigation "Localization" [ref=e28]:
+          - button "Change language" [ref=e29] [cursor=pointer]
+  - main [ref=e31]:
+    - generic [ref=e33]:
+      - heading "Log in to PyPI" [level=1] [ref=e34]
+      - generic [ref=e35]:
+        - generic [ref=e36]:
+          - generic [ref=e37]: Username (required)
+          - textbox "Username (required)" [ref=e38]:
+            - /placeholder: Your username
+        - generic [ref=e39]:
+          - generic [ref=e40]:
+            - generic [ref=e41]: Password (required)
+            - generic [ref=e42]:
+              - checkbox "Show password" [ref=e43]
+              - text: Show password
+          - textbox "Password (required)" [ref=e44]:
+            - /placeholder: Your password
+          - generic [ref=e46]:
+            - button "Log in" [ref=e48] [cursor=pointer]
+            - link "Forgot password?" [ref=e50] [cursor=pointer]:
+              - /url: https://pypi.org/account/request-password-reset/
+  - contentinfo [ref=e51]:
+    - generic [ref=e52]:
+      - generic [ref=e53]:
+        - link "PyPI" [ref=e54] [cursor=pointer]:
+          - /url: /
+        - paragraph [ref=e56]:
+          - text: Developed and maintained by the
+          - link "Python Software Foundation" [ref=e57] [cursor=pointer]:
+            - /url: https://www.python.org/psf/
+          - text: and Python community, for the Python community.
+        - paragraph [ref=e58]:
+          - 'link "Status: all systems operational" [ref=e60] [cursor=pointer]':
+            - /url: https://status.python.org/
+        - link "Donate today!" [ref=e62] [cursor=pointer]:
+          - /url: https://donate.pypi.org
+      - generic [ref=e63]:
+        - generic [ref=e64]:
+          - heading "Help" [level=2] [ref=e65]
+          - navigation "Help navigation" [ref=e66]:
+            - list [ref=e67]:
+              - listitem [ref=e68]:
+                - link "PyPI documentation" [ref=e69] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/
+              - listitem [ref=e70]:
+                - link "Getting help" [ref=e71] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/about/getting-help/
+              - listitem [ref=e72]:
+                - link "Installing packages" [ref=e73] [cursor=pointer]:
+                  - /url: https://packaging.python.org/tutorials/installing-packages/
+              - listitem [ref=e74]:
+                - link "Uploading packages" [ref=e75] [cursor=pointer]:
+                  - /url: https://packaging.python.org/tutorials/packaging-projects/
+              - listitem [ref=e76]:
+                - link "Packaging user guide" [ref=e77] [cursor=pointer]:
+                  - /url: https://packaging.python.org/
+        - generic [ref=e78]:
+          - heading "About PyPI" [level=2] [ref=e79]
+          - navigation "About PyPI navigation" [ref=e80]:
+            - list [ref=e81]:
+              - listitem [ref=e82]:
+                - link "PyPI blog" [ref=e83] [cursor=pointer]:
+                  - /url: https://blog.pypi.org
+              - listitem [ref=e84]:
+                - link "Infrastructure dashboard" [ref=e85] [cursor=pointer]:
+                  - /url: https://dtdg.co/pypi
+              - listitem [ref=e86]:
+                - link "Statistics" [ref=e87] [cursor=pointer]:
+                  - /url: /stats/
+              - listitem [ref=e88]:
+                - link "Logos & trademarks" [ref=e89] [cursor=pointer]:
+                  - /url: /trademarks/
+              - listitem [ref=e90]:
+                - link "Our sponsors" [ref=e91] [cursor=pointer]:
+                  - /url: /sponsors/
+        - generic [ref=e92]:
+          - heading "Contributing to PyPI" [level=2] [ref=e93]
+          - navigation "How to contribute navigation" [ref=e94]:
+            - list [ref=e95]:
+              - listitem [ref=e96]:
+                - link "Bugs and feedback" [ref=e97] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/about/contributing/#reporting-bugs
+              - listitem [ref=e98]:
+                - link "Contribute on GitHub" [ref=e99] [cursor=pointer]:
+                  - /url: https://github.com/pypi/warehouse
+              - listitem [ref=e100]:
+                - link "Translate PyPI" [ref=e101] [cursor=pointer]:
+                  - /url: https://hosted.weblate.org/projects/pypa/warehouse/
+              - listitem [ref=e102]:
+                - link "Sponsor PyPI" [ref=e103] [cursor=pointer]:
+                  - /url: /sponsors/
+              - listitem [ref=e104]:
+                - link "Development credits" [ref=e105] [cursor=pointer]:
+                  - /url: https://github.com/pypi/warehouse/graphs/contributors
+        - generic [ref=e106]:
+          - heading "Using PyPI" [level=2] [ref=e107]
+          - navigation "Using PyPI navigation" [ref=e108]:
+            - list [ref=e109]:
+              - listitem [ref=e110]:
+                - link "Terms of Service" [ref=e111] [cursor=pointer]:
+                  - /url: https://policies.python.org/pypi.org/Terms-of-Service/
+              - listitem [ref=e112]:
+                - link "Report security issue" [ref=e113] [cursor=pointer]:
+                  - /url: /security/
+              - listitem [ref=e114]:
+                - link "Code of conduct" [ref=e115] [cursor=pointer]:
+                  - /url: https://policies.python.org/python.org/code-of-conduct/
+              - listitem [ref=e116]:
+                - link "Privacy Notice" [ref=e117] [cursor=pointer]:
+                  - /url: https://policies.python.org/pypi.org/Privacy-Notice/
+              - listitem [ref=e118]:
+                - link "Acceptable Use Policy" [ref=e119] [cursor=pointer]:
+                  - /url: https://policies.python.org/pypi.org/Acceptable-Use-Policy/
+  - generic [ref=e120]:
+    - link "Anthropic, PBC Visionary sponsor" [ref=e121] [cursor=pointer]:
+      - /url: https://www.anthropic.com/
+      - generic [ref=e123]: Anthropic, PBC
+      - generic [ref=e124]: Visionary sponsor
+    - link "Bloomberg Visionary sponsor" [ref=e125] [cursor=pointer]:
+      - /url: https://www.techatbloomberg.com/
+      - generic [ref=e127]: Bloomberg
+      - generic [ref=e128]: Visionary sponsor
+    - link "Hudson River Trading Visionary sponsor" [ref=e129] [cursor=pointer]:
+      - /url: https://www.hudsonrivertrading.com/careers/
+      - generic [ref=e131]: Hudson River Trading
+      - generic [ref=e132]: Visionary sponsor
+    - link "Meta Visionary sponsor" [ref=e133] [cursor=pointer]:
+      - /url: https://about.facebook.com/meta/
+      - generic [ref=e135]: Meta
+      - generic [ref=e136]: Visionary sponsor
+    - link "NVIDIA Visionary sponsor" [ref=e137] [cursor=pointer]:
+      - /url: https://developer.nvidia.com
+      - generic [ref=e139]: NVIDIA
+      - generic [ref=e140]: Visionary sponsor
+    - link "Microsoft Sustainability sponsor" [ref=e141] [cursor=pointer]:
+      - /url: https://aka.ms/python
+      - generic [ref=e143]: Microsoft
+      - generic [ref=e144]: Sustainability sponsor
+    - link "Depot Continuous Integration" [ref=e145] [cursor=pointer]:
+      - /url: https://depot.dev
+      - generic [ref=e147]: Depot
+      - generic [ref=e148]: Continuous Integration
+    - link "AWS Cloud computing and Security Sponsor" [ref=e149] [cursor=pointer]:
+      - /url: https://aws.amazon.com/
+      - generic [ref=e151]: AWS
+      - generic [ref=e152]: Cloud computing and Security Sponsor
+    - link "Datadog Monitoring" [ref=e153] [cursor=pointer]:
+      - /url: https://www.datadoghq.com/
+      - generic [ref=e155]: Datadog
+      - generic [ref=e156]: Monitoring
+    - link "Fastly CDN" [ref=e157] [cursor=pointer]:
+      - /url: https://www.fastly.com/
+      - generic [ref=e159]: Fastly
+      - generic [ref=e160]: CDN
+    - link "Google Download Analytics" [ref=e161] [cursor=pointer]:
+      - /url: https://careers.google.com/
+      - generic [ref=e163]: Google
+      - generic [ref=e164]: Download Analytics
+    - link "Sentry Error logging" [ref=e165] [cursor=pointer]:
+      - /url: https://sentry.io/for/python/?utm_source=pypi&utm_medium=paid-community&utm_campaign=python-na-evergreen&utm_content=static-ad-pypi-sponsor-learnmore
+      - generic [ref=e167]: Sentry
+      - generic [ref=e168]: Error logging
+    - link "StatusPage Status page" [ref=e169] [cursor=pointer]:
+      - /url: https://statuspage.io
+      - generic [ref=e171]: StatusPage
+      - generic [ref=e172]: Status page
+  - list [ref=e174]:
+    - listitem [ref=e175]:
+      - text: "\"PyPI\", \"Python Package Index\", and the blocks logos are registered"
+      - link "trademarks" [ref=e176] [cursor=pointer]:
+        - /url: /trademarks/
+      - text: of the
+      - link "Python Software Foundation" [ref=e177] [cursor=pointer]:
+        - /url: https://www.python.org/psf-landing
+      - text: .
+    - listitem [ref=e178]:
+      - text: © 2026
+      - link "Python Software Foundation" [ref=e179] [cursor=pointer]:
+        - /url: https://www.python.org/psf-landing/
+    - listitem [ref=e180]:
+      - link "Site map" [ref=e181] [cursor=pointer]:
+        - /url: /sitemap/
+    - listitem [ref=e182]:
+      - text: Deployed from
+      - link [ref=e183] [cursor=pointer]:
+        - /url: https://github.com/pypi/warehouse/commit/147871ddfb3e6156ae74ca2fcd8f788013b979bd
+        - code [ref=e184]: 147871d
+        - text: 

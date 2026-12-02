@@ -1,0 +1,314 @@
+- generic [active] [ref=f6e1]:
+  - link "Skip to main content" [ref=f6e2] [cursor=pointer]:
+    - /url: "#content"
+  - banner [ref=f6e3]:
+    - generic [ref=f6e5]:
+      - generic [ref=f6e6]:
+        - link [ref=f6e8] [cursor=pointer]:
+          - /url: /
+          - img "PyPI" [ref=f6e9]
+        - search [ref=f6e10]:
+          - generic [ref=f6e11]: Search PyPI
+          - textbox "Search PyPI" [ref=f6e12]:
+            - /placeholder: Type '/' to search projects
+          - button "Search" [ref=f6e13]
+      - generic [ref=f6e17]:
+        - navigation "Main navigation" [ref=f6e18]:
+          - list [ref=f6e19]:
+            - listitem [ref=f6e20]:
+              - link "Blog" [ref=f6e21] [cursor=pointer]:
+                - /url: https://blog.pypi.org
+            - listitem [ref=f6e22]:
+              - link "Docs" [ref=f6e23] [cursor=pointer]:
+                - /url: https://docs.pypi.org/
+            - listitem [ref=f6e24]:
+              - link "Log in" [ref=f6e25] [cursor=pointer]:
+                - /url: /account/login/?next=https%3A%2F%2Fpypi.org%2Fmanage%2Faccount%2Fpublishing%2F
+            - listitem [ref=f6e26]:
+              - link "Register" [ref=f6e27] [cursor=pointer]:
+                - /url: /account/register/
+        - navigation "Localization" [ref=f6e28]:
+          - button "Change language" [ref=f6e29] [cursor=pointer]
+  - main [ref=f6e31]:
+    - generic [ref=f6e32]:
+      - navigation "Breadcrumbs" [ref=f6e33]:
+        - list [ref=f6e34]:
+          - listitem [ref=f6e35]: Your account
+      - generic [ref=f6e36]:
+        - navigation "Account navigation" [ref=f6e39]:
+          - list [ref=f6e40]:
+            - listitem [ref=f6e41]:
+              - link "Your projects" [ref=f6e42] [cursor=pointer]:
+                - /url: /manage/projects/
+            - listitem [ref=f6e44]:
+              - link "Your organizations" [ref=f6e45] [cursor=pointer]:
+                - /url: /manage/organizations/
+            - listitem [ref=f6e47]:
+              - link "Account settings" [ref=f6e48] [cursor=pointer]:
+                - /url: /manage/account/
+            - listitem [ref=f6e50]:
+              - link "Publishing" [ref=f6e51] [cursor=pointer]:
+                - /url: /manage/account/publishing/
+        - generic [ref=f6e53]:
+          - navigation "Account navigation":
+            - list:
+              - listitem
+              - listitem
+              - listitem
+              - listitem
+          - generic [ref=f6e54]:
+            - generic [ref=f6e55]:
+              - heading "Trusted Publisher Management" [level=1] [ref=f6e56]
+              - paragraph [ref=f6e57]: OpenID Connect (OIDC) provides a flexible, credential-free mechanism for delegating publishing authority for a PyPI package to a trusted third party service, like GitHub Actions.
+              - paragraph [ref=f6e58]: PyPI users and projects can use trusted publishers to automate their release processes, without needing to use API tokens or passwords.
+              - paragraph [ref=f6e59]:
+                - text: You can read more about trusted publishers and how to use them
+                - link "here" [ref=f6e60] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/trusted-publishers/
+                - text: .
+              - heading "Manage publishers" [level=2] [ref=f6e61]
+              - heading "Projects with active publishers" [level=3] [ref=f6e62]
+              - table [ref=f6e63]:
+                - rowgroup [ref=f6e64]:
+                  - row [ref=f6e65]:
+                    - columnheader "Project" [ref=f6e66]
+                    - columnheader [ref=f6e67]
+                - rowgroup [ref=f6e68]:
+                  - row [ref=f6e69]:
+                    - cell "rstring" [ref=f6e70]
+                    - cell [ref=f6e71]:
+                      - link "Manage" [ref=f6e72] [cursor=pointer]:
+                        - /url: /manage/project/rstring/settings/publishing/
+              - heading "Pending publishers" [level=3] [ref=f6e73]
+              - paragraph [ref=f6e74]: No pending publishers are currently configured. Publishers for projects that don't exist yet can be added below.
+            - generic [ref=f6e75]:
+              - heading "Add a new pending publisher" [level=2] [ref=f6e76]
+              - paragraph [ref=f6e77]: You can use this page to register "pending" trusted publishers.
+              - paragraph [ref=f6e78]:
+                - text: These publishers behave similarly to trusted publishers registered against specific projects, except that they allow users to
+                - strong [ref=f6e79]: create
+                - text: the project if it doesn't already exist. Once the project is created, the "pending" publisher becomes an ordinary trusted publisher. You can read more about "pending" and ordinary trusted publishers
+                - link "here" [ref=f6e80] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/trusted-publishers/
+                - text: .
+              - paragraph [ref=f6e81]:
+                - text: Configuring a "pending" publisher for a project name does
+                - strong [ref=f6e82]: not
+                - text: reserve that name. Until the project is created, any other user may create it, including via their own "pending" publisher.
+              - generic [ref=f6e83]:
+                - generic [ref=f6e84]:
+                  - button "GitHub" [ref=f6e85] [cursor=pointer]
+                  - button "GitLab" [ref=f6e86] [cursor=pointer]
+                  - button "Google" [ref=f6e87] [cursor=pointer]
+                  - button "ActiveState" [ref=f6e88] [cursor=pointer]
+                - generic [ref=f6e89]:
+                  - paragraph [ref=f6e90]:
+                    - text: Read more about GitHub Actions' OpenID Connect support
+                    - link "here" [ref=f6e91] [cursor=pointer]:
+                      - /url: https://docs.github.com/en/actions/deployment/security-hardening-your-deployments/about-security-hardening-with-openid-connect
+                    - text: .
+                  - generic [ref=f6e92]:
+                    - generic [ref=f6e93]:
+                      - generic [ref=f6e94]: PyPI Project Name (required)
+                      - textbox "PyPI Project Name (required) PyPI Project Name (required) PyPI Project Name (required) PyPI Project Name (required)" [ref=f6e95]:
+                        - /placeholder: project name
+                      - paragraph [ref=f6e96]: The project that will be created on PyPI when this publisher is used
+                    - generic [ref=f6e97]:
+                      - generic [ref=f6e98]: Owner (required)
+                      - textbox "Owner (required)" [ref=f6e99]:
+                        - /placeholder: owner
+                      - paragraph [ref=f6e100]: The GitHub organization name or GitHub username that owns the repository
+                    - generic [ref=f6e101]:
+                      - generic [ref=f6e102]: Repository name (required)
+                      - textbox "Repository name (required)" [ref=f6e103]:
+                        - /placeholder: repository
+                      - paragraph [ref=f6e104]: The name of the GitHub repository that contains the publishing workflow
+                    - generic [ref=f6e105]:
+                      - generic [ref=f6e106]: Workflow name (required)
+                      - textbox "Workflow name (required)" [ref=f6e107]:
+                        - /placeholder: workflow.yml
+                      - paragraph [ref=f6e108]:
+                        - text: The filename of the publishing workflow. This file should exist in the
+                        - code [ref=f6e109]: .github/workflows/
+                        - text: directory in the repository configured above.
+                    - generic [ref=f6e110]:
+                      - generic [ref=f6e111]: Environment name (optional)
+                      - textbox "Environment name (optional) Environment name (optional)" [ref=f6e112]:
+                        - /placeholder: pypi
+                      - paragraph [ref=f6e113]:
+                        - text: The name of the
+                        - link "GitHub Actions environment" [ref=f6e114] [cursor=pointer]:
+                          - /url: https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment
+                        - text: that the above workflow uses for publishing. This should be configured under the repository's settings. While not required, a dedicated publishing environment is
+                        - strong [ref=f6e115]: strongly
+                        - text: encouraged,
+                        - strong [ref=f6e116]: especially
+                        - text: if your repository has maintainers with commit access who shouldn't have PyPI publishing access.
+                    - button "Add" [ref=f6e118] [cursor=pointer]
+  - contentinfo [ref=f6e119]:
+    - generic [ref=f6e120]:
+      - generic [ref=f6e121]:
+        - link "PyPI" [ref=f6e122] [cursor=pointer]:
+          - /url: /
+        - paragraph [ref=f6e124]:
+          - text: Developed and maintained by the
+          - link "Python Software Foundation" [ref=f6e125] [cursor=pointer]:
+            - /url: https://www.python.org/psf/
+          - text: and Python community, for the Python community.
+        - paragraph [ref=f6e126]:
+          - 'link "Status: All Systems Operational" [ref=f6e128] [cursor=pointer]':
+            - /url: https://status.python.org/
+        - link "Donate today!" [ref=f6e130] [cursor=pointer]:
+          - /url: https://donate.pypi.org
+      - generic [ref=f6e131]:
+        - generic [ref=f6e132]:
+          - heading "Help" [level=2] [ref=f6e133]
+          - navigation "Help navigation" [ref=f6e134]:
+            - list [ref=f6e135]:
+              - listitem [ref=f6e136]:
+                - link "PyPI documentation" [ref=f6e137] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/
+              - listitem [ref=f6e138]:
+                - link "Getting help" [ref=f6e139] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/about/getting-help/
+              - listitem [ref=f6e140]:
+                - link "Installing packages" [ref=f6e141] [cursor=pointer]:
+                  - /url: https://packaging.python.org/tutorials/installing-packages/
+              - listitem [ref=f6e142]:
+                - link "Uploading packages" [ref=f6e143] [cursor=pointer]:
+                  - /url: https://packaging.python.org/tutorials/packaging-projects/
+              - listitem [ref=f6e144]:
+                - link "Packaging user guide" [ref=f6e145] [cursor=pointer]:
+                  - /url: https://packaging.python.org/
+        - generic [ref=f6e146]:
+          - heading "About PyPI" [level=2] [ref=f6e147]
+          - navigation "About PyPI navigation" [ref=f6e148]:
+            - list [ref=f6e149]:
+              - listitem [ref=f6e150]:
+                - link "PyPI blog" [ref=f6e151] [cursor=pointer]:
+                  - /url: https://blog.pypi.org
+              - listitem [ref=f6e152]:
+                - link "Infrastructure dashboard" [ref=f6e153] [cursor=pointer]:
+                  - /url: https://dtdg.co/pypi
+              - listitem [ref=f6e154]:
+                - link "Statistics" [ref=f6e155] [cursor=pointer]:
+                  - /url: /stats/
+              - listitem [ref=f6e156]:
+                - link "Logos & trademarks" [ref=f6e157] [cursor=pointer]:
+                  - /url: /trademarks/
+              - listitem [ref=f6e158]:
+                - link "Our sponsors" [ref=f6e159] [cursor=pointer]:
+                  - /url: /sponsors/
+        - generic [ref=f6e160]:
+          - heading "Contributing to PyPI" [level=2] [ref=f6e161]
+          - navigation "How to contribute navigation" [ref=f6e162]:
+            - list [ref=f6e163]:
+              - listitem [ref=f6e164]:
+                - link "Bugs and feedback" [ref=f6e165] [cursor=pointer]:
+                  - /url: https://docs.pypi.org/about/contributing/#reporting-bugs
+              - listitem [ref=f6e166]:
+                - link "Contribute on GitHub" [ref=f6e167] [cursor=pointer]:
+                  - /url: https://github.com/pypi/warehouse
+              - listitem [ref=f6e168]:
+                - link "Translate PyPI" [ref=f6e169] [cursor=pointer]:
+                  - /url: https://hosted.weblate.org/projects/pypa/warehouse/
+              - listitem [ref=f6e170]:
+                - link "Sponsor PyPI" [ref=f6e171] [cursor=pointer]:
+                  - /url: /sponsors/
+              - listitem [ref=f6e172]:
+                - link "Development credits" [ref=f6e173] [cursor=pointer]:
+                  - /url: https://github.com/pypi/warehouse/graphs/contributors
+        - generic [ref=f6e174]:
+          - heading "Using PyPI" [level=2] [ref=f6e175]
+          - navigation "Using PyPI navigation" [ref=f6e176]:
+            - list [ref=f6e177]:
+              - listitem [ref=f6e178]:
+                - link "Terms of Service" [ref=f6e179] [cursor=pointer]:
+                  - /url: https://policies.python.org/pypi.org/Terms-of-Service/
+              - listitem [ref=f6e180]:
+                - link "Report security issue" [ref=f6e181] [cursor=pointer]:
+                  - /url: /security/
+              - listitem [ref=f6e182]:
+                - link "Code of conduct" [ref=f6e183] [cursor=pointer]:
+                  - /url: https://policies.python.org/python.org/code-of-conduct/
+              - listitem [ref=f6e184]:
+                - link "Privacy Notice" [ref=f6e185] [cursor=pointer]:
+                  - /url: https://policies.python.org/pypi.org/Privacy-Notice/
+              - listitem [ref=f6e186]:
+                - link "Acceptable Use Policy" [ref=f6e187] [cursor=pointer]:
+                  - /url: https://policies.python.org/pypi.org/Acceptable-Use-Policy/
+  - generic [ref=f6e188]:
+    - link "Anthropic, PBC Visionary sponsor" [ref=f6e189] [cursor=pointer]:
+      - /url: https://www.anthropic.com/
+      - generic [ref=f6e191]: Anthropic, PBC
+      - generic [ref=f6e192]: Visionary sponsor
+    - link "Bloomberg Visionary sponsor" [ref=f6e193] [cursor=pointer]:
+      - /url: https://www.techatbloomberg.com/
+      - generic [ref=f6e195]: Bloomberg
+      - generic [ref=f6e196]: Visionary sponsor
+    - link "Hudson River Trading Visionary sponsor" [ref=f6e197] [cursor=pointer]:
+      - /url: https://www.hudsonrivertrading.com/careers/
+      - generic [ref=f6e199]: Hudson River Trading
+      - generic [ref=f6e200]: Visionary sponsor
+    - link "Meta Visionary sponsor" [ref=f6e201] [cursor=pointer]:
+      - /url: https://about.facebook.com/meta/
+      - generic [ref=f6e203]: Meta
+      - generic [ref=f6e204]: Visionary sponsor
+    - link "NVIDIA Visionary sponsor" [ref=f6e205] [cursor=pointer]:
+      - /url: https://developer.nvidia.com
+      - generic [ref=f6e207]: NVIDIA
+      - generic [ref=f6e208]: Visionary sponsor
+    - link "Microsoft Sustainability sponsor" [ref=f6e209] [cursor=pointer]:
+      - /url: https://aka.ms/python
+      - generic [ref=f6e211]: Microsoft
+      - generic [ref=f6e212]: Sustainability sponsor
+    - link "Depot Continuous Integration" [ref=f6e213] [cursor=pointer]:
+      - /url: https://depot.dev
+      - generic [ref=f6e215]: Depot
+      - generic [ref=f6e216]: Continuous Integration
+    - link "AWS Cloud computing and Security Sponsor" [ref=f6e217] [cursor=pointer]:
+      - /url: https://aws.amazon.com/
+      - generic [ref=f6e219]: AWS
+      - generic [ref=f6e220]: Cloud computing and Security Sponsor
+    - link "Datadog Monitoring" [ref=f6e221] [cursor=pointer]:
+      - /url: https://www.datadoghq.com/
+      - generic [ref=f6e223]: Datadog
+      - generic [ref=f6e224]: Monitoring
+    - link "Fastly CDN" [ref=f6e225] [cursor=pointer]:
+      - /url: https://www.fastly.com/
+      - generic [ref=f6e227]: Fastly
+      - generic [ref=f6e228]: CDN
+    - link "Google Download Analytics" [ref=f6e229] [cursor=pointer]:
+      - /url: https://careers.google.com/
+      - generic [ref=f6e231]: Google
+      - generic [ref=f6e232]: Download Analytics
+    - link "Sentry Error logging" [ref=f6e233] [cursor=pointer]:
+      - /url: https://sentry.io/for/python/?utm_source=pypi&utm_medium=paid-community&utm_campaign=python-na-evergreen&utm_content=static-ad-pypi-sponsor-learnmore
+      - generic [ref=f6e235]: Sentry
+      - generic [ref=f6e236]: Error logging
+    - link "StatusPage Status page" [ref=f6e237] [cursor=pointer]:
+      - /url: https://statuspage.io
+      - generic [ref=f6e239]: StatusPage
+      - generic [ref=f6e240]: Status page
+  - list [ref=f6e242]:
+    - listitem [ref=f6e243]:
+      - text: "\"PyPI\", \"Python Package Index\", and the blocks logos are registered"
+      - link "trademarks" [ref=f6e244] [cursor=pointer]:
+        - /url: /trademarks/
+      - text: of the
+      - link "Python Software Foundation" [ref=f6e245] [cursor=pointer]:
+        - /url: https://www.python.org/psf-landing
+      - text: .
+    - listitem [ref=f6e246]:
+      - text: © 2026
+      - link "Python Software Foundation" [ref=f6e247] [cursor=pointer]:
+        - /url: https://www.python.org/psf-landing/
+    - listitem [ref=f6e248]:
+      - link "Site map" [ref=f6e249] [cursor=pointer]:
+        - /url: /sitemap/
+    - listitem [ref=f6e250]:
+      - text: Deployed from
+      - link [ref=f6e251] [cursor=pointer]:
+        - /url: https://github.com/pypi/warehouse/commit/147871ddfb3e6156ae74ca2fcd8f788013b979bd
+        - code [ref=f6e252]: 147871d
+        - text: 
