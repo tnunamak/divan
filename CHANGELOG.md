@@ -7,6 +7,7 @@ All notable changes to divan are recorded here. The format follows
 
 ### Changed
 
+- `divan find` also searches each entry's frontmatter `summary` (or `description`), so a one-line summary is enough to find an entry.
 - Indexing no longer hard-codes which file names to skip. By default divan skips only a corpus's own docs at its root (`README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`) and the files named as collection `template`s. Nested `README.md` files, `INDEX.md` and `INDEX-*.md` are indexed like any other file. A corpus adds exclusions with `[corpus] exclude = ["glob", ...]`.
 
 ### Fixed

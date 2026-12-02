@@ -153,3 +153,12 @@ def test_new_vars_from_user_config_and_errors(world):
     write(world.team / "divan.toml", '[[collections]]\nname="plain"\npath="p/*.md"\n')
     r = world.run("new", "--collection", "plain", "--title", "Hello", "--profile", "team")
     assert r.stdout.strip() == str(world.team / "p" / "hello.md")
+
+
+def test_find_matches_frontmatter_summary(world):
+    from conftest import write
+    write(world.team / "research" / "s.md",
+          "---\ntitle: Plain title\nsummary: zanzibar cgroup measurements\n---\nbody text\n")
+    r = world.run("find", "--profile", "team", "zanzibar")
+    assert r.returncode == 0, r.stderr
+    assert "s.md" in r.stdout

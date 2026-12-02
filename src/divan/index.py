@@ -14,7 +14,7 @@ from .safe import is_inside
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".worktrees"}
 ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"}  # the corpus's own docs, at its root only
 BODY_CAP = 200_000
-SCHEMA = 5
+SCHEMA = 6
 
 
 def is_excluded(rel: str, cfg) -> bool:
@@ -60,7 +60,7 @@ def _connect(path: Path) -> sqlite3.Connection:
         id INTEGER PRIMARY KEY, path TEXT UNIQUE, mtime_ns INTEGER, size INTEGER,
         title TEXT, fm TEXT, collection TEXT, searchable INTEGER, w REAL)""")
     db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
-        title, tags, body, tokenize='porter unicode61')""")
+        title, tags, body, summary, tokenize='porter unicode61')""")
     db.execute("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)")
     return db
 
@@ -115,8 +115,9 @@ def refresh(db, corpus: Corpus):
                 "INSERT INTO meta(path,mtime_ns,size,title,fm,collection,searchable,w) "
                 "VALUES(?,?,?,?,?,?,?,?)",
                 (rel, st.st_mtime_ns, st.st_size, d.title, fm_json(d.fm), col, srch, w))
-            db.execute("INSERT INTO fts(rowid,title,tags,body) VALUES(?,?,?,?)",
-                       (cur.lastrowid, d.title, d.tags, d.body[:BODY_CAP]))
+            summary = str(d.fm.get("summary") or d.fm.get("description") or "")
+            db.execute("INSERT INTO fts(rowid,title,tags,body,summary) VALUES(?,?,?,?,?)",
+                       (cur.lastrowid, d.title, d.tags, d.body[:BODY_CAP], summary))
         for rel, (_, _, rid) in known.items():
             if rel not in seen:
                 db.execute("DELETE FROM fts WHERE rowid=?", (rid,))
@@ -176,7 +177,7 @@ def search(db, ts, mode, collection=None, include_all=False, n=8, path_prefix=No
     rows = db.execute(
         f"""SELECT m.path, m.title, snippet(fts,2,'[',']','...',10), m.collection
             FROM fts JOIN meta m ON m.id=fts.rowid WHERE {where}
-            ORDER BY bm25(fts,6.0,4.0,1.0) * m.w, m.path LIMIT ?""", params + [n]).fetchall()
+            ORDER BY bm25(fts,6.0,4.0,1.0,3.0) * m.w, m.path LIMIT ?""", params + [n]).fetchall()
     return total, [Hit(*r) for r in rows]
 
 
