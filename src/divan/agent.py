@@ -5,6 +5,7 @@ plugin commands (marketplace add, plugin install) and nothing else.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -108,11 +109,10 @@ CLIENTS = {
 
 
 def remove_steps(c: Client, inst, owned: dict) -> list[tuple[str, list[str]]]:
-    """Undo only what divan added: the plugin if it is installed (or divan installed it),
-    the marketplace only if divan itself added it (never one that was already there)."""
+    """Undo only what divan's own setup added, from its ownership record. A plugin or
+    marketplace you installed yourself is left alone."""
     mine = owned.get(c.name, [])
-    return [(k, a) for k, a in c.remove
-            if (k == "plugin" and (inst is not False or k in mine)) or (k == "marketplace" and k in mine)]
+    return [(k, a) for k, a in c.remove if k in mine]
 
 
 def plan(remove: bool, only: list[str] | None) -> list[dict]:
@@ -137,15 +137,27 @@ def plan(remove: bool, only: list[str] | None) -> list[dict]:
     return out
 
 
-def _run(cmd: list[str]) -> tuple[bool, bool]:
-    """(succeeded, divan_did_it): an "already ..." reply means someone else got there first."""
+# What each agent's CLI prints, with a non-zero exit, when the thing is already there.
+ALREADY = {
+    "claude": re.compile(r"already (?:exists|installed|added|configured|declared|registered)", re.I),
+    "codex": re.compile(r"already (?:exists|installed|added|configured|registered)", re.I),
+    "antigravity": re.compile(r"already (?:exists|installed|added|registered)", re.I),
+}
+
+
+def _run(cmd: list[str], client: str) -> tuple[bool, bool]:
+    """(succeeded, divan_did_it). Exit 0 with no mention of "already" is divan's doing. Anything
+    ambiguous (exit 0 that says "already", or a client-specific "already there" reply) counts as
+    success but is not recorded as ours, so --remove will not undo it."""
     print("$ " + " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     text = (r.stdout + r.stderr).strip()
     if text:
         print("  " + text.replace("\n", "\n  "))
-    already = "already" in text.lower()
-    return r.returncode == 0 or already, r.returncode == 0 and not already
+    mentions = "already" in text.lower()
+    if r.returncode == 0:
+        return True, not mentions
+    return bool(ALREADY[client].search(text)), False
 
 
 def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remove: bool) -> int:
@@ -175,6 +187,8 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
     for x in p:
         if x["action"] == "skip":
             print(f"{x['name']}: not installed on this machine, skipped")
+        elif x["action"] == "none" and remove and x["installed"]:
+            print(f"{x['name']}: the divan plugin was not installed by `divan agent setup`; left alone")
         elif x["action"] == "none":
             print(f"{x['name']}: already {'removed' if remove else 'set up'}")
     if not todo:
@@ -196,7 +210,7 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
     for x in todo:
         ok = True
         for kind, c in zip(x["kinds"], x["commands"]):
-            good, did = _run(c)
+            good, did = _run(c, x["name"])
             if not good:
                 ok = False
                 break

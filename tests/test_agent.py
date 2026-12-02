@@ -179,3 +179,28 @@ def test_setup_records_what_it_added(box):
     box.run("-y", "--client", "claude")
     rec = json.loads((box.log.parent / ".local" / "state" / "divan" / "agent-setup.json").read_text())
     assert rec == {"claude": ["marketplace", "plugin"]}
+
+
+def test_remove_leaves_a_plugin_installed_by_hand(box):
+    box.listing.write_text(json.dumps([{"id": "divan@divan", "name": "divan"}]))
+    (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)
+    r = box.run("-y", "--remove")
+    assert r.returncode == 0, r.stderr
+    assert _mutations(box) == []
+    assert r.stdout.count("left alone") == 3
+
+
+def test_an_ambiguous_already_reply_is_not_recorded_as_ours(box):
+    # exit 0 but the text says "already": success, yet divan does not claim it
+    (box.bin / "claude").write_text('#!/bin/sh\necho "claude $*" >> "$STUB_LOG"\n'
+                                    'case "$*" in *"marketplace add"*) echo "already there, nothing to do";; esac\nexit 0\n')
+    r = box.run("-y", "--client", "claude")
+    assert r.returncode == 0, r.stderr
+    rec = json.loads((box.log.parent / ".local" / "state" / "divan" / "agent-setup.json").read_text())
+    assert rec == {"claude": ["plugin"]}
+
+
+def test_nonzero_exit_with_an_unrelated_already_is_a_failure(box):
+    (box.bin / "claude").write_text('#!/bin/sh\necho "disk already full" >&2\nexit 1\n')
+    r = box.run("-y", "--client", "claude")
+    assert r.returncode == 1 and "failed" in r.stderr
