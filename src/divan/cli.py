@@ -192,6 +192,11 @@ def cmd_skill(ctx, a):
     return 0
 
 
+def cmd_hook(ctx, a):
+    from . import hooks
+    return hooks.main(a.agent, a.event)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="divan", description="Search and write markdown knowledge-base repos.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -240,6 +245,10 @@ def build_parser():
     p.set_defaults(fn=cmd_corpora)
     p = sub.add_parser("skill", help="print the agent skill (SKILL.md) to install in an agent harness")
     p.set_defaults(fn=cmd_skill, needs_config=False)
+    p = sub.add_parser("hook", help="agent hook entry point (called by the plugin; reads JSON on stdin)")
+    p.add_argument("agent", choices=["claude", "codex"])
+    p.add_argument("event", choices=["SessionStart", "PreToolUse", "PostToolUse", "PreCompact", "Stop"])
+    p.set_defaults(fn=cmd_hook, needs_config=False)
     return ap
 
 
