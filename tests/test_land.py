@@ -84,3 +84,37 @@ def test_ssh_and_https_forms_of_one_repo_are_equal():
             n("ssh://git@github.com/Acme/corpus.git/"), n("https://user:tok@github.com/Acme/corpus.git")}
     assert len(same) == 1
     assert n("git@github.com:Acme/other.git") not in same
+
+
+def _land_n(world):
+    write(world.team / "notes" / "n.md", "---\ntitle: N\nstatus: draft\n---\nbody\n")
+    return world.run("land", str(world.team / "notes" / "n.md"), "-m", "m", "--profile", "team")
+
+
+def test_changing_the_local_upstream_does_not_redirect_land(world):
+    bare = setup_repo(world, world.tmp)
+    g(world.team, "push", "-q", "origin", "main:other")
+    g(world.team, "branch", "--set-upstream-to=origin/other")      # upstream now names another branch
+    r = _land_n(world)
+    assert r.returncode == 0, r.stderr
+    assert g(bare, "show", "--name-only", "--format=", "main").split() == ["notes/n.md"]
+    assert "notes/n.md" not in g(bare, "ls-tree", "-r", "--name-only", "other")
+
+
+def test_configured_branch_wins_over_the_remote_default(world):
+    bare = setup_repo(world, world.tmp)
+    g(world.team, "push", "-q", "origin", "main:stage")
+    text = world.cfg.read_text()
+    world.cfg.write_text(text.replace(f'path = "{world.team}"', f'path = "{world.team}"\nbranch = "stage"'))
+    r = _land_n(world)
+    assert r.returncode == 0, r.stderr
+    assert "notes/n.md" in g(bare, "ls-tree", "-r", "--name-only", "stage")
+    assert "notes/n.md" not in g(bare, "ls-tree", "-r", "--name-only", "main")
+
+
+def test_land_refuses_when_the_default_branch_cannot_be_read(world):
+    bare = setup_repo(world, world.tmp)
+    g(bare, "symbolic-ref", "HEAD", "refs/heads/does-not-exist")
+    r = _land_n(world)
+    assert r.returncode != 0 and "set `branch`" in r.stderr
+    assert g(bare, "log", "--format=%s", "main").split("\n")[0] == "init"

@@ -155,6 +155,7 @@ class Corpus:
     name: str
     root: Path
     remote: str | None = None
+    branch: str | None = None
     _cfg: CorpusConfig | None = None
 
     @property
@@ -271,7 +272,7 @@ def load_context(profile: str | None = None, path: str | None = None,
         v = data["corpora"][n]
         if "path" not in v:
             raise ConfigError(f"{cfg_path}: corpus '{n}' needs a path")
-        corpora[n] = Corpus(n, _expand(v["path"], cfg_path.parent).resolve(), v.get("remote"))
+        corpora[n] = Corpus(n, _expand(v["path"], cfg_path.parent).resolve(), v.get("remote"), v.get("branch"))
     _check_cache(cache, corpora)
     uvars = {str(k): str(v) for k, v in data.get("vars", {}).items()}
     return Context(pname, corpora, write, cache, denylist, vars=uvars)

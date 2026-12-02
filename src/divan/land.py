@@ -56,16 +56,33 @@ def build_commit(top: Path, parent: str | None, blobs: dict[str, tuple[bytes, st
     return git(top, "commit-tree", tree, "-m", message, *(["-p", parent] if parent else [])).stdout.strip()
 
 
-def destination(top: Path, branch: str) -> tuple[str, str]:
-    """(remote, branch) that a push of this branch targets: its upstream, else origin."""
+BRANCH_OK = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._/-]*")
+
+
+def default_branch(top: Path, remote: str) -> str:
+    """The branch the remote's HEAD points at, read from the remote itself."""
+    r = git(top, "ls-remote", "--symref", remote, "HEAD", check=False)
+    for line in r.stdout.splitlines():
+        if line.startswith("ref:"):
+            ref = line.split()[1]
+            if ref.startswith("refs/heads/") and BRANCH_OK.fullmatch(ref[len("refs/heads/"):]):
+                return ref[len("refs/heads/"):]
+    raise ConfigError(f"cannot tell the default branch of remote '{remote}'; "
+                      "set `branch` for this corpus in your config")
+
+
+def destination(top: Path, branch: str | None = None) -> tuple[str, str]:
+    """(remote, branch) a landing is pushed to. The branch is the corpus config's `branch`,
+    else the remote's default branch; the local branch's upstream setting never picks it."""
     remotes = git(top, "remote").stdout.split()
-    remote = git(top, "config", "--get", f"branch.{branch}.remote", check=False).stdout.strip()
-    merge = git(top, "config", "--get", f"branch.{branch}.merge", check=False).stdout.strip()
-    if not remote or remote == ".":
-        remote = "origin" if "origin" in remotes else (remotes[0] if len(remotes) == 1 else "")
+    remote = "origin" if "origin" in remotes else (remotes[0] if len(remotes) == 1 else "")
     if remote not in remotes:
-        raise ConfigError("cannot tell which remote to push to; set an upstream for this branch")
-    return remote, merge.removeprefix("refs/heads/") or branch
+        raise ConfigError("cannot tell which remote to push to; name it origin")
+    if branch:
+        if not BRANCH_OK.fullmatch(branch):
+            raise ConfigError(f"invalid `branch` '{branch}' in the corpus config")
+        return remote, branch
+    return remote, default_branch(top, remote)
 
 
 def fetch_tip(top: Path, remote: str, branch: str) -> str:
@@ -177,7 +194,7 @@ def land(ctx: Context, files: list[str], message: str, retries: int = 4, log=pri
             continue
         if branch == "HEAD":
             raise ConfigError(f"{c.name}: detached HEAD; check out a branch first")
-        remote, dbranch = destination(top, branch)
+        remote, dbranch = destination(top, c.branch)
         one_destination(top, remote)
         if c.remote:
             matches_configured(top, remote, c.remote)
