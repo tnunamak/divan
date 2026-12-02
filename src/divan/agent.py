@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from .config import ConfigError
+from .tomledit import locked
 
 SOURCE = "tnunamak/divan"
 SOURCE_URL = "https://github.com/tnunamak/divan"
@@ -38,31 +39,41 @@ def read_owned() -> dict:
         return {}
 
 
-def _write_owned(d: dict) -> None:
+def _update_owned(change) -> bool:
+    """Read, change and write the ownership record under an exclusive lock on a sidecar file, so two
+    `divan agent setup` runs cannot overwrite each other. False if the record could not be written."""
     try:
         p = owned_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(d, indent=1))
-        os.replace(tmp, p)
+        with locked(p):
+            d = read_owned()
+            if not change(d):
+                return True
+            tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(d, indent=1))
+            os.replace(tmp, p)
+        return True
     except OSError:
-        pass
+        return False
 
 
-def mark_owned(client: str, kind: str) -> None:
-    d = read_owned()
-    if kind not in d.get(client, []):
+def mark_owned(client: str, kind: str) -> bool:
+    def add(d):
+        if kind in d.get(client, []):
+            return False
         d[client] = [*d.get(client, []), kind]
-        _write_owned(d)
+        return True
+    return _update_owned(add)
 
 
-def unmark_owned(client: str, kind: str) -> None:
-    d = read_owned()
-    if kind in d.get(client, []):
+def unmark_owned(client: str, kind: str) -> bool:
+    def drop(d):
+        if kind not in d.get(client, []):
+            return False
         d[client] = [k for k in d[client] if k != kind]
         if not d[client]:
             del d[client]
-        _write_owned(d)
+        return True
+    return _update_owned(drop)
 
 
 class Client:
@@ -215,9 +226,11 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
                 ok = False
                 break
             if remove:
-                unmark_owned(x["name"], kind)
-            elif did:
-                mark_owned(x["name"], kind)  # recorded at once, so a later failure still leaves a trail
+                if not unmark_owned(x["name"], kind):
+                    print(f"divan could not update its record after removing {x['name']} {kind}", file=sys.stderr)
+            elif did and not mark_owned(x["name"], kind):  # recorded at once, so a later failure still leaves a trail
+                print(f"divan could not record that it installed {x['name']} {kind}; `--remove` will leave it",
+                      file=sys.stderr)
         if ok:
             print(f"{x['name']}: {'removed' if remove else 'installed'}.")
             if not remove and CLIENTS[x["name"]].note:
