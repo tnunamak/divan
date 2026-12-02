@@ -4,9 +4,24 @@ Search and write several markdown knowledge bases ("corpora") from one command. 
 
 ## Install
 
+The PyPI package is `divan-cli`; the command is `divan`.
+
 ```
-uv tool install git+https://github.com/tnunamak/divan
-# or: pipx install git+https://github.com/tnunamak/divan
+uv tool install divan-cli          # or: pipx install divan-cli
+uvx --from divan-cli divan --help  # run once without installing
+```
+
+One line that installs uv first if you lack it (it does not edit your shell rc files; it tells you how to add the folder to PATH). Add `--agents` to also run `divan agent setup -y`:
+
+```
+curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh -s -- --agents
+```
+
+Homebrew:
+
+```
+brew install tnunamak/divan/divan
 ```
 
 ## Quick start (one repo, no config)
@@ -21,7 +36,7 @@ divan check --path .
 Three commands give your coding agent the habit of searching before it researches and saving what it learns:
 
 ```
-uv tool install git+https://github.com/tnunamak/divan   # 1. install divan
+uv tool install divan-cli                                # 1. install divan
 divan join https://github.com/<owner>/<knowledge-repo>   # 2. clone a knowledge base and register it
 divan agent setup                                        # 3. install the plugin into Claude Code, Codex and Antigravity
 ```
@@ -36,7 +51,7 @@ codex plugin marketplace add tnunamak/divan && codex plugin add divan@divan
 agy plugin install https://github.com/tnunamak/divan
 ```
 
-Flags: `--status` (show what is installed), `--json` (print the plan, change nothing), `--client claude|codex|antigravity`, `-y` (do not ask), `--remove`. divan never edits an agent's settings files. Codex asks you to review the new hooks once: open `/hooks` in Codex and trust them. For other agents, `npx skills add tnunamak/divan -g` installs the skill alone.
+Flags: `--status` (show what is installed), `--json` (print the plan, change nothing), `--client claude|codex|antigravity`, `-y` (do not ask), `--remove`. divan never edits an agent's settings files. **Codex keeps the divan hooks inactive until you approve them**: open `/hooks` in Codex and trust them. `divan agent setup` and `--status` say so. Claude Code and Antigravity have no such step. For other agents, `npx skills add tnunamak/divan -g` installs the skill alone.
 
 The plugin brings the skill and five hooks (four in Antigravity, which has no pre-compaction event). The hooks call `divan hook <agent> <event>` and do nothing if `divan` is not on PATH:
 
@@ -131,7 +146,7 @@ Undeclared files belong to no collection and stay searchable.
 - `divan new --title T [--corpus C] [--collection X] [--dir SUB] [--var key=value]` create an entry; refuses to overwrite; prints the path.
 - `divan land FILE... -m MSG` commit exactly those files on the fetched destination branch and push that commit; retry if the branch moves for other files; stop with a conflict if someone changed the same note since your copy. It refuses when the remote's fetch and push URLs differ. It never touches your working files or local branch: afterwards, run `git pull`. Runs `divan check` first for shared corpora. Only your files are published. `land` builds its commit directly, so the repo's commit hooks do not run; a corpus that regenerates committed index files in a hook should keep using plain git.
 - `divan check [FILE...] [--corpus C] [--path DIR] [--explain] [--json]` frontmatter, required fields, and (shared corpora) leaks: local paths, private IPs, emails, secrets, links to unshared corpora (`corpus:path`), denylist hits. Exits non-zero on errors.
-- `divan list [--corpus C] [--collection X] [--where key=value] [--since 7d] [--fields a,b] [--json]` replaces hand-kept index files. `--since 7d|2w|3m` keeps entries dated that recently (frontmatter `date`, `updated` or `created`, else file mtime).
+- `divan list [--topics] [--corpus C] [--collection X] [--where key=value] [--since 7d] [--fields a,b] [--json]` replaces hand-kept index files. `--topics` prints one line per top-level folder (entries, top 3 tags, else title words) in place of a hand-made root `INDEX.md`; divan never requires `INDEX.md` and skips `INDEX.md`, `README.md` and `_template.md` when indexing. `--since 7d|2w|3m` keeps entries dated that recently (frontmatter `date`, `updated` or `created`, else file mtime).
 - `divan join URL [--path P] [--name N] [--author A]` clone a knowledge-base repo and register it (see Set up your agent).
 - `divan agent setup [--status] [--json] [--client C] [-y] [--remove]` install the plugin into Claude Code, Codex and Antigravity through their own CLIs.
 - `divan agent config [--json]` and `divan agent set KEY VALUE` show and change the hook settings (see Customise or turn off).

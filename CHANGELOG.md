@@ -14,7 +14,9 @@ All notable changes to divan are recorded here. The format follows
 - `[agent]` settings in the user config (`enabled`, `session_note`, `search_first`, `capture_reminder`, `compact_reminder`, `stop_gate`, `note_extra`), `divan agent config`, `divan agent set KEY VALUE` (edits the file in place and keeps the rest of it), and `DIVAN_AGENT=off`. Deny and block messages say how to soften them.
 - `divan join <git-url> [--path] [--name] [--author]`: clone and register a corpus, preserving the config's formatting.
 - `divan guide [corpus]` and `[corpus] guide` in `divan.toml`; `divan new` points at the guide.
-- `divan list --since 7d`.
+- `divan list --since 7d`, and `divan list --topics` (one line per top-level folder: entry count and top 3 tags, else title words).
+- Packaging: the PyPI name is `divan-cli` (the command stays `divan`); `install.sh` (installs uv if missing, then `uv tool install divan-cli`; `--agents` also runs `divan agent setup -y`); a Homebrew formula template and a release workflow (release-please, PyPI trusted publishing, tap update by deploy key). Release notes stay in this file by hand.
+- `divan agent setup` and `--status` say plainly that Codex keeps the divan hooks inactive until you approve them in `/hooks`.
 - A collection can say what `divan new` creates: `filename` (default `{slug}.md`) and a `dir` folder pattern, with `{slug}`, `{date}`, `{title}` and your own placeholders from `--var key=value` or a `[vars]` table in the user config. Templates use the same names as `{{name}}`. This covers folder-per-item corpora such as `<person>/<date>-<topic>/TAKEAWAYS.md`.
 
 ## 0.1.0
