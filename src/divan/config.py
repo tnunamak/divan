@@ -72,6 +72,7 @@ class Collection:
 class CorpusConfig:
     name: str | None = None
     shared: bool = False
+    guide: str | None = None
     allow_emails: list[str] = field(default_factory=list)
     private_corpora: list[str] = field(default_factory=list)
     severity: dict[str, str] = field(default_factory=dict)
@@ -113,6 +114,10 @@ def load_corpus_config(root: Path) -> CorpusConfig:
     corpus = data.get("corpus", {})
     cc.name = corpus.get("name")
     cc.shared = bool(corpus.get("shared", False))
+    if corpus.get("guide") is not None:
+        if not isinstance(corpus["guide"], str):
+            raise ConfigError(f"{p}: [corpus] guide must be a file path")
+        cc.guide = corpus["guide"]
     chk = data.get("check", {})
     cc.allow_emails = _list(chk.get("allow_emails"), "[check] allow_emails")
     cc.private_corpora = _list(chk.get("private_corpora"), "[check] private_corpora")
@@ -147,6 +152,18 @@ class Corpus:
         if self._cfg is None:
             self._cfg = load_corpus_config(self.root)
         return self._cfg
+
+
+    def guide_file(self) -> Path | None:
+        """The corpus guide: [corpus] guide, else AGENTS.md, CLAUDE.md, README.md (first that exists)."""
+        from .safe import contain
+        for rel in ([self.cfg.guide] if self.cfg.guide else ["AGENTS.md", "CLAUDE.md", "README.md"]):
+            f = self.root / rel
+            if f.is_file():
+                return contain(self.root, f, "guide")
+            if self.cfg.guide:
+                raise ConfigError(f"corpus '{self.name}': guide file {rel} does not exist")
+        return None
 
 
 @dataclass

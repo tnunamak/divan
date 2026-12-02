@@ -187,7 +187,7 @@ def find(db, words, **kw):
 
 
 def listing(db):
-    return db.execute("SELECT path,title,fm,collection FROM meta ORDER BY path").fetchall()
+    return db.execute("SELECT path,title,fm,collection,mtime_ns FROM meta ORDER BY path").fetchall()
 
 
 def status(ctx, corpus: Corpus) -> dict:

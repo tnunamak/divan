@@ -75,6 +75,9 @@ def cmd_new(ctx: Context, a):
     with ix.session(ctx, c):
         pass
     print(dest)
+    g = c.guide_file()
+    if g is not None:
+        print(f"guide: divan guide {c.name}  ({g.relative_to(c.root).as_posix()})", file=sys.stderr)
     return 0
 
 
@@ -130,6 +133,42 @@ def _matches(fm, k, v):
     return x is not None and str(x) == v
 
 
+def _since(spec: str) -> datetime.date:
+    m = re.fullmatch(r"(\d+)([dwm])", spec.strip())
+    if not m:
+        raise ConfigError(f"--since wants a span like 7d, 2w or 3m, got '{spec}'")
+    days = int(m.group(1)) * {"d": 1, "w": 7, "m": 30}[m.group(2)]
+    return datetime.date.today() - datetime.timedelta(days=days)
+
+
+def _entry_date(fm: dict, mtime_ns: int) -> datetime.date:
+    """Newest of the entry's date/updated/created fields; the file's mtime when it has none."""
+    found = []
+    for k in ("date", "updated", "created"):
+        try:
+            found.append(datetime.date.fromisoformat(str(fm.get(k))[:10]))
+        except ValueError:
+            pass
+    return max(found) if found else datetime.date.fromtimestamp(mtime_ns / 1e9)
+
+
+def cmd_guide(ctx: Context, a):
+    if a.corpus:
+        c = ctx.select([a.corpus])[0]
+    elif ctx.write:
+        c = ctx.select([ctx.write])[0]
+    elif len(ctx.corpora) == 1:
+        c = next(iter(ctx.corpora.values()))
+    else:
+        raise ConfigError(f"name a corpus: {', '.join(ctx.corpora) or 'none in this profile'}")
+    f = c.guide_file()
+    if f is None:
+        raise ConfigError(f"corpus '{c.name}' has no guide (set [corpus] guide in divan.toml, "
+                          "or add AGENTS.md, CLAUDE.md or README.md)")
+    sys.stdout.write(f.read_text(encoding="utf-8"))
+    return 0
+
+
 def cmd_list(ctx: Context, a):
     where = []
     for w in a.where or []:
@@ -137,14 +176,17 @@ def cmd_list(ctx: Context, a):
             raise ConfigError(f"--where wants key=value, got '{w}'")
         where.append(tuple(w.split("=", 1)))
     fields = [f for f in (a.fields or "").split(",") if f]
+    cutoff = _since(a.since) if a.since else None
     out = []
     for c in ctx.select(a.corpus):
         with ix.session(ctx, c) as db:
             rows = ix.listing(db)
-        for path, title, fmj, col in rows:
+        for path, title, fmj, col, mtime_ns in rows:
             if a.collection and col != a.collection:
                 continue
             fm = json.loads(fmj)
+            if cutoff and _entry_date(fm, mtime_ns) < cutoff:
+                continue
             if all(_matches(fm, k, v) for k, v in where):
                 out.append({"corpus": c.name, "path": path, "title": title, "collection": col,
                             **{f: fm.get(f) for f in fields}})
@@ -236,9 +278,15 @@ def build_parser():
     p.add_argument("--corpus", action="append")
     p.add_argument("--collection")
     p.add_argument("--where", action="append", metavar="KEY=VALUE")
+    p.add_argument("--since", metavar="SPAN", help="only entries dated within a span such as 7d, 2w or 3m "
+                   "(frontmatter date/updated/created, else file mtime)")
     p.add_argument("--fields", help="comma-separated frontmatter fields to show")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_list)
+
+    p = sub.add_parser("guide", parents=[cm], help="print a corpus's guide (how to write to it)")
+    p.add_argument("corpus", nargs="?")
+    p.set_defaults(fn=cmd_guide)
 
     p = sub.add_parser("corpora", parents=[cm], help="show the active profile and its corpora")
     p.add_argument("--json", action="store_true")
