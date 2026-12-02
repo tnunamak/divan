@@ -36,7 +36,7 @@ def test_workflow_matches_the_pypi_publisher():
     job = wf["jobs"]["publish"]
     assert job["environment"]["name"] == "pypi"
     assert job["permissions"]["id-token"] == "write"
-    assert "homebrew" in wf["jobs"]
+    assert "push-tap" in wf["jobs"]
     text = (ROOT / ".github/workflows/package.yml").read_text()
     assert "HOMEBREW_TAP_DEPLOY_KEY" in text and "git@github.com:tnunamak/homebrew-divan.git" in text
 
@@ -161,18 +161,31 @@ def test_tests_and_build_share_one_checkout_and_publish_has_none():
     assert any(st.get("uses", "").startswith("pypa/gh-action-pypi-publish") for st in pub)
 
 
-def test_tag_is_validated_strictly_and_key_comes_after_render():
+def test_tag_is_validated_strictly():
     text = (ROOT / ".github/workflows/package.yml").read_text()
     assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in text
-    steps = _steps("homebrew")
-    names = [st.get("uses", "") + st.get("name", "") for st in steps]
-    i_render = next(i for i, n in enumerate(names) if n.startswith("Render"))
-    i_key = next(i for i, n in enumerate(names) if "ssh-agent" in n)
-    i_push = next(i for i, n in enumerate(names) if n.startswith("Push"))
-    assert i_render < i_key < i_push
-    assert "packaging/" not in steps[i_push]["run"] and "python" not in steps[i_push]["run"]
-    assert "ref" in steps[next(i for i, st in enumerate(steps) if st.get("uses", "").startswith("actions/checkout"))]["with"]
-    assert "HOMEBREW_TAP_DEPLOY_KEY" not in str(_wf()["jobs"]["homebrew"].get("env", ""))
+
+
+def test_the_job_with_the_tap_key_runs_no_repo_code():
+    jobs = _wf()["jobs"]
+    holders = [n for n, j in jobs.items() if "HOMEBREW_TAP_DEPLOY_KEY" in str(j)]
+    assert holders == ["push-tap"]
+    job = jobs["push-tap"]
+    assert set(job["needs"]) == {"test", "render-formula"}
+    for st in job["steps"]:
+        u = st.get("uses", "")
+        assert not u.startswith("actions/checkout"), "the key job must not check out this repository"
+        assert not u.startswith("astral-sh/"), "no uv in the key job"
+        run = st.get("run", "")
+        for bad in ("packaging/", "python", "uv ", "src/", "tests/", "./"):
+            assert bad not in run, f"{bad!r} in a key-job step"
+    assert any(st.get("uses", "").startswith("actions/download-artifact") for st in job["steps"])
+    # the render job has repo code and no secrets at all
+    render_job = jobs["render-formula"]
+    assert "secrets." not in str(render_job)
+    assert any(st.get("uses", "").startswith("actions/checkout") for st in render_job["steps"])
+    assert "ref" in next(st for st in render_job["steps"] if st.get("uses", "").startswith("actions/checkout"))["with"]
+    assert any(st.get("uses", "").startswith("actions/upload-artifact") for st in render_job["steps"])
 
 
 def test_formula_refuses_a_sdist_that_is_not_the_tested_one():

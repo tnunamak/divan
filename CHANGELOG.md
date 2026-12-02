@@ -12,6 +12,10 @@ All notable changes to divan are recorded here. The format follows
 
 ### Fixed
 
+- `install.sh` is one brace group, so a download cut at any byte fails to parse and runs nothing; the README now says to download the file, then run it.
+- The release's Homebrew step is two jobs: one renders the formula with the repository's code and no secrets; the other holds the tap deploy key, runs no repository code and only pushes the rendered file with git.
+- `divan land` checks the remote's URLs against the corpus config before any network contact.
+- `divan join` checks files out with no global or system git config, so a repository's `.gitattributes` cannot trigger your own filter drivers.
 - The hook deadline now stays armed through the last byte of output (and the log writes), and exits 0 at once if a blocked write overruns it.
 - `DIVAN_HOOK_LOG` folders are created `0700` and files `0600`; a folder others can write to is not used.
 - Release: tests and build run on one checkout; the publish job verifies the tested files' digests and that the tag still names the tested commit, with no repo code in it; the Homebrew job renders from the tested commit and sdist digest and loads the tap key only after rendering. Tags must be exactly `vX.Y.Z`.

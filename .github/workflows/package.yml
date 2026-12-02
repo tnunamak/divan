@@ -118,8 +118,42 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh release upload "$TAG" dist/* --repo "$REPO" --clobber
 
-  homebrew:
+  render-formula:
+    # Has this repository's code but no secrets.
     needs: [test, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.test.outputs.sha }}
+          persist-credentials: false
+      - name: Render the formula from the verified sdist
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+          SDIST_SHA256: ${{ needs.test.outputs.sdist_sha256 }}
+        run: |
+          set -eu
+          for i in $(seq 1 30); do
+            if curl -fsS "https://pypi.org/pypi/divan-cli/$VERSION/json" -o divan.json; then break; fi
+            echo "waiting for divan-cli $VERSION on PyPI ($i)"; sleep 10
+          done
+          test -s divan.json
+          curl -fsS https://pypi.org/pypi/pyyaml/json -o pyyaml.json
+          mkdir -p out
+          python3 packaging/homebrew/render.py divan.json pyyaml.json "$VERSION" "$SDIST_SHA256" > out/divan.rb
+          cp packaging/homebrew/tap-readme.md out/tap-readme.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formula
+          path: out/
+          if-no-files-found: error
+
+  push-tap:
+    # Has the deploy key but none of this repository's code: it only downloads the rendered
+    # files and runs git. No checkout of this repo, no uv, no python.
+    needs: [test, render-formula]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -135,32 +169,16 @@ jobs:
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         if: steps.key.outputs.present == 'true'
         with:
-          ref: ${{ needs.test.outputs.sha }}
-          persist-credentials: false
-      - name: Render the formula from the verified sdist (no key is loaded yet)
-        if: steps.key.outputs.present == 'true'
-        env:
-          VERSION: ${{ needs.test.outputs.version }}
-          SDIST_SHA256: ${{ needs.test.outputs.sdist_sha256 }}
-        run: |
-          set -eu
-          for i in $(seq 1 30); do
-            if curl -fsS "https://pypi.org/pypi/divan-cli/$VERSION/json" -o divan.json; then break; fi
-            echo "waiting for divan-cli $VERSION on PyPI ($i)"; sleep 10
-          done
-          test -s divan.json
-          curl -fsS https://pypi.org/pypi/pyyaml/json -o pyyaml.json
-          mkdir -p out
-          python3 packaging/homebrew/render.py divan.json pyyaml.json "$VERSION" "$SDIST_SHA256" > out/divan.rb
-          cp packaging/homebrew/tap-readme.md out/tap-readme.md
+          name: formula
+          path: out
       - uses: webfactory/ssh-agent@v0.9.0
         if: steps.key.outputs.present == 'true'
         with:
           ssh-private-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-      - name: Push the formula to the tap (only git and cp run here, nothing from the repo)
+      - name: Push the formula to the tap (git and cp only)
         if: steps.key.outputs.present == 'true'
         env:
           VERSION: ${{ needs.test.outputs.version }}
