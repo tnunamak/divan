@@ -1,4 +1,3 @@
-import json
 import os
 import shutil
 import stat
@@ -19,12 +18,16 @@ def test_name_and_versions_agree():
     py = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert py["name"] == "divan-cli"
     assert tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]["divan"]
-    manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())
     from divan import __version__
-    assert manifest["."] == py["version"] == __version__
-    assert "x-release-please-version" in (ROOT / "src/divan/__init__.py").read_text()
-    cfg = json.loads((ROOT / "release-please-config.json").read_text())
-    assert "src/divan/__init__.py" in cfg["packages"]["."]["extra-files"]
+    assert py["version"] == __version__
+
+
+def test_release_publishes_only_from_a_published_github_release():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/package.yml").read_text())
+    on = wf.get("on", wf.get(True))  # PyYAML reads a bare `on:` key as True
+    assert on == {"release": {"types": ["published"]}}
+    assert "tag" in (ROOT / ".github/workflows/package.yml").read_text().split("pytest")[0]
 
 
 def test_workflow_matches_the_pypi_publisher():

@@ -1,13 +1,15 @@
 name: Package
 
-# Tests, then release-please keeps a release PR open on main. Merging that PR
-# tags a release; this workflow then builds divan-cli, publishes it to PyPI
-# (trusted publishing, environment "pypi") and updates the Homebrew tap.
+# Publishing a GitHub release (tag vX.Y.Z) builds divan-cli, publishes it to PyPI
+# (trusted publishing, environment "pypi"), attaches the files to the release and
+# updates the Homebrew tap. The tag must match the version in pyproject.toml.
+# To release: bump the version in pyproject.toml and src/divan/__init__.py, move the
+# CHANGELOG "Unreleased" notes under the new version, push, then
+#   gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  release:
+    types: [published]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,35 +18,28 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+      - name: Check the tag matches the package version
+        id: version
+        run: |
+          set -eu
+          v=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          i=$(python3 -c 'import re;print(re.search(r"__version__ = \"([^\"]+)\"", open("src/divan/__init__.py").read()).group(1))')
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$v" != "$tag" ] || [ "$i" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match pyproject $v / __version__ $i"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - run: uv run python -m pytest -q
 
-  release-please:
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
-      version: ${{ steps.release.outputs.version }}
-    steps:
-      - uses: googleapis/release-please-action@v4
-        id: release
-        with:
-          # A personal token lets CI run on the release PR; GITHUB_TOKEN works but does not trigger CI.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
   build-and-publish:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -55,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
+          ref: ${{ github.ref }}
       - uses: astral-sh/setup-uv@v6
       - name: Build sdist and wheel
         run: uv build
@@ -64,13 +59,13 @@ jobs:
       - name: Attach the files to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.release-please.outputs.tag_name }}" dist/* --repo "${{ github.repository }}" --clobber
+        run: gh release upload "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --clobber
 
   homebrew:
-    needs: [release-please, build-and-publish]
+    needs: [test, build-and-publish]
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.release-please.outputs.version }}
+      VERSION: ${{ needs.test.outputs.version }}
       DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
     steps:
       - name: Check for the tap deploy key
