@@ -127,6 +127,29 @@ def test_stop_failed_land_still_blocks():
     assert go("claude", "Stop") is not None
 
 
+# Recorded from a live `codex exec` run (2026-12-02); ids and paths shortened.
+CODEX_WEBRUN = {"turn_id": "t1", "model": "m", "permission_mode": "bypassPermissions",
+                "tool_name": "webrun", "tool_use_id": "exec-1",
+                "tool_input": {"search_query": [{"q": "astral uv latest release"}], "response_length": "short"}}
+CODEX_FIND = {"tool_name": "Bash", "tool_use_id": "exec-0",
+              "tool_input": {"command": "cat SKILL.md && divan find 'uv latest version'"},
+              "tool_response": "Warning: truncated output\n..."}
+
+
+def test_codex_webrun_counts_as_web_research():
+    out = go("codex", "PreToolUse", **CODEX_WEBRUN)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    first = go("codex", "PostToolUse", tool_response=[{"type": "input_text", "text": "r"}], **CODEX_WEBRUN)
+    assert "divan new" in first["hookSpecificOutput"]["additionalContext"]
+    out = go("codex", "Stop", stop_hook_active=False, last_assistant_message="done")
+    assert out["decision"] == "block"
+
+
+def test_codex_plain_text_find_output_counts_as_success():
+    assert go("codex", "PostToolUse", **CODEX_FIND) is None
+    assert go("codex", "PreToolUse", **CODEX_WEBRUN) is None
+
+
 def test_codex_native_web_search_found_in_rollout(state):
     rollout = state / "rollout.jsonl"
     rollout.write_text('{"type":"response_item","payload":{"type":"web_search_call"}}\n')

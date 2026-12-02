@@ -33,7 +33,7 @@ DEADLINE = 3.0                 # hard wall-clock limit for a whole hook run (DIV
 SCAN_BUDGET = 1.0              # seconds; hook timeouts are several times this
 WEB_TOOLS = {
     "claude": {"websearch", "webfetch"},
-    "codex": {"websearch", "webfetch", "web_search", "web_fetch"},
+    "codex": {"webrun", "websearch", "webfetch", "web_search", "web_fetch"},  # webrun: Codex 2026-12
     "antigravity": {"search_web", "read_url_content"},
 }
 FIND_RE = re.compile(r"(?:^|[\s;&|(])divan\s+find\b")

@@ -1,6 +1,6 @@
 [project]
 name = "divan-cli"
-version = "0.2.1"
+version = "0.2.2"
 description = "Search and write several markdown knowledge-base repos from one command."
 readme = "README.md"
 license = "Apache-2.0"

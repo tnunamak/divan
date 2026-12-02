@@ -5,6 +5,12 @@ All notable changes to divan are recorded here. The format follows
 
 ## Unreleased
 
+## 0.2.2 - 2026-12-02
+
+### Fixed
+
+- In Codex, a web search now counts as web research. Codex names its web tool `webrun`, which divan did not recognize, so Codex sessions got no "search your notes first" prompt, no reminder to save findings and no end-of-session check.
+
 ## 0.2.1 - 2026-12-02
 
 ### Fixed
