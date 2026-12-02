@@ -134,22 +134,32 @@ def one_destination(top: Path, remote: str) -> None:
                           "land needs one destination for fetch and push")
 
 
+DEFAULT_PORTS = {"ssh": "22", "https": "443", "http": "80", "git": "9418"}
+
+
 def normalize_url(u: str) -> str:
-    """host/path with scheme, user, port, trailing .git and slashes dropped, so the
-    ssh and https forms of one repository compare equal."""
+    """host[:port]/path with scheme, user and a trailing .git dropped. The port stays unless it is
+    the scheme's default, so ssh, scp-style and https forms of one repository on default ports
+    compare equal, while the same host and path on another port does not."""
     u = u.strip()
-    m = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.*)$", u)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/]*@)?([^/:]+)(?::(\d+))?/(.*)$", u)
     if m:
-        host, path = m.groups()
+        scheme, host, port, path = m.groups()
+        scheme = scheme.lower()
     else:
-        m = re.match(r"^(?:[^@/]*@)?([^/:]+):(.*)$", u)  # scp-style git@host:path
+        m = re.match(r"^(?:[^@/]*@)?([^/:]+):(.*)$", u)  # scp-style git@host:path (always ssh, port 22)
         if not m:
             return u.rstrip("/")
+        scheme, port = "ssh", None
         host, path = m.groups()
     path = path.strip("/")
     if path.endswith(".git"):
         path = path[:-4]
-    return f"{host.lower()}/{path}"
+    if port and port != DEFAULT_PORTS.get(scheme):
+        host = f"{host.lower()}:{port}"
+    else:
+        host = host.lower()
+    return f"{host}/{path}"
 
 
 def matches_configured(top: Path, remote: str, configured: str) -> None:

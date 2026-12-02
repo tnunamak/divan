@@ -148,3 +148,14 @@ def test_land_does_not_run_pre_push_or_other_hooks(world):
     assert r.returncode == 0, r.stderr
     assert "notes/n.md" in g(bare, "ls-tree", "-r", "--name-only", "main")
     assert not marker.exists()
+
+
+def test_remote_identity_keeps_a_non_default_port():
+    from divan.land import normalize_url as n
+    base = n("git@github.com:o/r.git")
+    assert n("ssh://git@github.com:2222/o/r.git") != base
+    assert n("https://github.com:8443/o/r") != n("https://github.com/o/r")
+    assert n("ssh://git@github.com:2222/o/r") == n("ssh://other@github.com:2222/o/r.git")
+    # default ports and forms still match
+    assert {base, n("ssh://git@github.com:22/o/r"), n("ssh://git@github.com/o/r.git/"),
+            n("https://github.com/o/r"), n("https://github.com:443/o/r.git")} == {base}
