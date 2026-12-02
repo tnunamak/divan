@@ -211,8 +211,11 @@ def test_a_refused_fast_forward_puts_the_index_back(world):
     assert world.run("land", str(world.team / "notes" / "mine.md"), "-m", "mine", "--profile", "team").returncode == 0
     teammate(world, {"x/y.md": "nested\n"})
     write(world.team / "x", "an untracked file where the update needs a folder\n")
+    index_before = (world.team / ".git" / "index").read_bytes()
     r, res = pull_team(world)
     assert r.returncode == 1 and res[0]["status"] == "failed" and "fast-forward refused" in res[0]["message"]
+    assert (world.team / ".git" / "index").read_bytes() == index_before   # the real index was never written
+    assert not (world.team / ".git" / "index.lock").exists()
     assert "notes/mine.md" not in g(world.team, "ls-files")   # the landed note is untracked again
     assert (world.team / "notes" / "mine.md").read_text() == NOTE
     assert (world.team / "x").read_text().startswith("an untracked file")
@@ -229,3 +232,28 @@ def test_a_failed_start_does_not_hold_back_the_next_one(world, monkeypatch):
     started = []
     monkeypatch.setattr(pull.subprocess, "Popen", lambda args, **kw: started.append(args))
     assert pull.maybe_start(ctx, enabled=True, now=1_000_000 + 5) is True and started
+
+
+def test_your_git_commands_cannot_interleave_with_the_update(world, monkeypatch):
+    """Between divan's check and its update, a `git add` of a new draft must fail, not be overwritten."""
+    setup_repo(world, world.tmp)
+    incoming = "---\ntitle: Team retry guide\nstatus: final\n---\nC\n"
+    teammate(world, {"notes/retry.md": incoming})
+    write(world.team / "notes" / "retry.md", incoming)   # on disk: already the incoming version
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    seen = []
+    real_plan = pull._plan
+
+    def plan_then_user_stages_a_draft(*a, **kw):
+        out = real_plan(*a, **kw)
+        write(world.team / "notes" / "retry.md", "draft B\n")
+        seen.append(subprocess.run(["git", "-C", str(world.team), "add", "notes/retry.md"],
+                                   capture_output=True, text=True))
+        write(world.team / "notes" / "retry.md", incoming)
+        return out
+    monkeypatch.setattr(pull, "_plan", plan_then_user_stages_a_draft)
+    r = pull.pull_corpus(c)
+    assert seen[0].returncode != 0 and "index.lock" in seen[0].stderr   # git refused the user's add
+    assert r.status == "updated"
+    assert g(world.team, "status", "--porcelain") == ""

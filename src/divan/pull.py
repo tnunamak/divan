@@ -84,30 +84,31 @@ def _worktree_entry(top: Path, rel: str) -> tuple[str, str] | None | bool:
     return mode, hash_blob(top, p.read_bytes())
 
 
-def _plan(top: Path, head: str, tip: str) -> tuple[list[str], list[tuple[str, tuple[str, str] | None]]]:
+def _plan(top: Path, head: str, tip: str, env: dict) -> tuple[list[str], list[tuple[str, tuple[str, str] | None]]]:
     """Paths the update changes that are dirty locally: (blocking, adoptable). Adoptable ones already
-    hold the incoming content, so staging them first lets the fast-forward through."""
+    hold the incoming content, so staging them first lets the fast-forward through. `env` names the
+    index to read (the private copy, see _fast_forward)."""
     changed = {p for p in git(top, "diff", "--name-only", "-z", "--no-renames", head, tip).stdout.split("\0") if p}
     if not changed:
         return [], []
     # One status of the whole tree (not a pathspec per changed file, which can exceed the argument limit).
-    out = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").stdout
+    out = git(top, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", env=env).stdout
     dirty = {rec[3:] for rec in out.split("\0") if len(rec) > 3} & changed
     blocking, adopt = [], []
     for rel in sorted(dirty):
         theirs = entry_at(top, tip, rel)
         # Adopt only if the file on disk already holds the incoming version and nothing else is
         # staged for it: the index has HEAD's version, or already the incoming one.
-        if _worktree_entry(top, rel) == theirs and index_entry(top, rel) in (entry_at(top, head, rel), theirs):
+        if _worktree_entry(top, rel) == theirs and index_entry(top, rel, env) in (entry_at(top, head, rel), theirs):
             adopt.append((rel, theirs))
         else:
             blocking.append(rel)
     return blocking, adopt
 
 
-def index_entry(top: Path, rel: str) -> tuple[str, str] | None | bool:
+def index_entry(top: Path, rel: str, env: dict) -> tuple[str, str] | None | bool:
     """(mode, blob id) staged for `rel`, None if not in the index, False if it is in conflict."""
-    out = [x for x in git(top, "ls-files", "-s", "-z", "--", rel).stdout.split("\0") if x]
+    out = [x for x in git(top, "ls-files", "-s", "-z", "--", rel, env=env).stdout.split("\0") if x]
     if not out:
         return None
     meta, _ = out[0].split("\t", 1)
@@ -115,12 +116,58 @@ def index_entry(top: Path, rel: str) -> tuple[str, str] | None | bool:
     return False if len(out) > 1 or stage != "0" else (mode, sha)
 
 
-def _set_index(top: Path, entries: dict[str, tuple[str, str] | None]) -> None:
-    for rel, entry in entries.items():
-        if entry is None:
-            git(top, "update-index", "--force-remove", "--", rel)
-        else:
-            git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}")
+def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res) -> Result:
+    """Move `branch`, the working tree and the index from `head` to `tip` as one transaction.
+
+    It holds git's own index lock (`index.lock`, created exclusively, the way git does) from the
+    check to the end, so a git command you run meanwhile fails with "index.lock exists" instead
+    of having its staging overwritten. All work happens on a private copy of the index; the real
+    index is replaced only at the end, by renaming the lock file over it, as git commits an index.
+    Until then nothing you staged is touched; if anything fails, the copy is thrown away."""
+    lock, copy = gitdir / "index.lock", gitdir / f"divan-pull-index-{os.getpid()}"
+    try:
+        lfd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return res("skipped", "git is busy in this clone (index.lock exists); it will be retried")
+    committed = False
+    try:
+        if (git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() != head
+                or git(top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != branch):
+            return res("skipped", "the branch moved during the pull; it will be retried")
+        real = gitdir / "index"
+        if real.exists():
+            shutil.copyfile(real, copy)
+        env = dict(checkout_env(os.environ), GIT_INDEX_FILE=str(copy))
+        git(top, "update-index", "-q", "--refresh", env=env, check=False)
+        blocking, adopt = _plan(top, head, tip, env)
+        if blocking:
+            shown = ", ".join(blocking[:3]) + (f" and {len(blocking) - 3} more" if len(blocking) > 3 else "")
+            return res("skipped", f"local changes to {shown} differ from the incoming version; "
+                                  "commit, land or discard them, then run divan pull")
+        for rel, entry in adopt:   # these files already hold the incoming bytes (a landed note)
+            if entry is None:
+                git(top, "update-index", "--force-remove", "--", rel, env=env)
+            else:
+                git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}", env=env)
+        # Two-way merge, the same check git's own fast-forward makes: it refuses to overwrite any file
+        # that differs from the index. No hooks, no global or system config (no filter a corpus could
+        # select; see join.checkout_env).
+        rt = git(top, "read-tree", "-m", "-u", head, tip, env=env, check=False)
+        if rt.returncode != 0:
+            raise ConfigError("fast-forward refused: " + (rt.stderr or rt.stdout).strip())
+        git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
+        with open(copy, "rb") as f:
+            os.write(lfd, f.read())
+        os.fsync(lfd)
+        os.rename(lock, real)
+        committed = True
+    finally:
+        os.close(lfd)
+        if not committed:
+            lock.unlink(missing_ok=True)
+        copy.unlink(missing_ok=True)
+    n = git(top, "rev-list", "--count", f"{head}..{tip}").stdout.strip()
+    return res("updated", f"pulled {n} commit{'s' if n != '1' else ''}")
 
 
 def _recorded(c: Corpus, r: Result) -> Result:
@@ -195,26 +242,7 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
         return res("current", "up to date (your branch has commits the remote lacks)")
     if git(top, "merge-base", "--is-ancestor", head, tip, check=False).returncode != 0:
         return res("skipped", f"your branch and {remote}/{dbranch} have diverged; run git pull")
-    blocking, adopt = _plan(top, head, tip)
-    if blocking:
-        shown = ", ".join(blocking[:3]) + (f" and {len(blocking) - 3} more" if len(blocking) > 3 else "")
-        return res("skipped", f"local changes to {shown} differ from the incoming version; "
-                              "commit, land or discard them, then run divan pull")
-    n = git(top, "rev-list", "--count", f"{head}..{tip}").stdout.strip()
-    # Your git commands are not serialized with ours: re-check right before touching the index.
-    if (git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() != head
-            or git(top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != branch):
-        return res("skipped", "the branch moved during the pull; it will be retried")
-    before = {rel: index_entry(top, rel) for rel, _ in adopt}
-    _set_index(top, dict(adopt))   # these files already hold the incoming bytes (a landed note)
-    # No global or system config (no filter or smudge a corpus could select) and no hooks; see join.checkout_env.
-    m = subprocess.run([*GIT, "-C", str(top), "merge", "--ff-only", "--no-autostash", "--no-stat", "-q", tip],
-                       capture_output=True, env=checkout_env(os.environ))
-    if m.returncode != 0:
-        if git(top, "rev-parse", "HEAD").stdout.strip() == head:   # put the index back as it was
-            _set_index(top, {rel: e for rel, e in before.items() if e is not False})
-        raise ConfigError("fast-forward refused: " + m.stderr.decode("utf-8", "replace").strip())
-    return res("updated", f"pulled {n} commit{'s' if n != '1' else ''}")
+    return _fast_forward(top, gitdir, branch, head, tip, res)
 
 
 # ---- recorded results -------------------------------------------------------
