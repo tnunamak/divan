@@ -150,8 +150,8 @@ def normalize_url(u: str) -> str:
     Known hosts (SAME_REPO_HOSTS): transport, host, port and path; the login user does not count
     and ssh, scp-style and https on default ports are one repository.
     Any other host: the address must be equal as a string after only three changes: the host is
-    lower-cased, a trailing .git and trailing slashes are dropped, and an explicit default port is
-    dropped. So scp-style (a path relative to the login's home) and ssh:// (an absolute path) differ,
+    lower-cased, trailing slashes are dropped, and an explicit default port is dropped. A trailing
+    .git is kept there: `notes` and `notes.git` can be two different repositories. So scp-style (a path relative to the login's home) and ssh:// (an absolute path) differ,
     and so do different users, transports and paths."""
     u = u.strip()
     m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:([^@/]*)@)?([^/:]+)(?::(\d+))?/(.*)$", u)
@@ -166,10 +166,9 @@ def normalize_url(u: str) -> str:
         scheme, port, style = "ssh", None, "scp"
     host = host.lower()
     path = path.strip("/") if style == "url" else path.rstrip("/")
-    if path.endswith(".git"):
-        path = path[:-4]
     default = not port or port == DEFAULT_PORTS.get(scheme)
     if host in SAME_REPO_HOSTS and scheme in ("ssh", "https"):
+        path = path.removesuffix(".git")
         where = host if default else f"{host}:{port}"
         return f"{'web' if default else scheme}://{where}/{path.strip('/')}"
     who = f"{user}@" if user is not None else ""

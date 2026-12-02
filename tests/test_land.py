@@ -168,9 +168,9 @@ def test_https_and_ssh_are_the_same_repo_only_on_known_hosts():
         assert n(f"https://{host}/o/r") == n(f"git@{host}:o/r")
     # a self-hosted server: https and ssh can be two services
     assert n("https://git.example.com/o/r") != n("git@git.example.com:o/r")
-    assert n("https://git.example.com/o/r.git") == n("https://GIT.example.com/o/r/")
+    assert n("https://git.example.com/o/r") == n("https://GIT.example.com/o/r/")
     # ssh forms agree with each other
-    assert n("ssh://git@git.example.com/o/r") == n("ssh://git@GIT.example.com:22/o/r.git/")
+    assert n("ssh://git@git.example.com/o/r") == n("ssh://git@GIT.example.com:22/o/r/")
     assert n("ssh://git.example.com:2222/o/r") != n("git@git.example.com:o/r")
 
 
@@ -195,10 +195,18 @@ def test_off_the_known_hosts_urls_must_be_equal_as_strings():
     from divan.land import normalize_url as n
     assert n("alice@h:r") != n("bob@h:r")                                   # different login users
     assert n("git@h:r") != n("ssh://git@h/r")                               # relative vs absolute path
-    assert n("ssh://git@h:22/r.git") == n("ssh://git@h/r")                  # default port and .git dropped
-    assert n("git@h:r.git") == n("git@h:r/") == n("git@H:r")                 # .git, slash, host case
+    assert n("ssh://git@h:22/r") == n("ssh://git@h/r")                      # default port dropped
+    assert n("git@h:r") == n("git@h:r/") == n("git@H:r")                     # slash, host case
     assert n("ssh://git@h/r") != n("ssh://git@h:2222/r")
     assert n("https://h/r") != n("ssh://h/r")
     assert n("git@h:Repo") != n("git@h:repo")                               # path case counts
     # on a known host the user still does not count
     assert n("alice@github.com:o/r") == n("bob@github.com:o/r")
+
+
+def test_dot_git_matters_off_the_known_hosts_only():
+    from divan.land import normalize_url as n
+    assert n("ssh://h/notes") != n("ssh://h/notes.git")
+    assert n("git@h:notes") != n("git@h:notes.git")
+    assert n("https://h/notes") != n("https://h/notes.git")
+    assert n("ssh://github.com/notes") == n("ssh://github.com/notes.git") == n("https://github.com/notes.git/")

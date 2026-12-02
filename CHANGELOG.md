@@ -14,7 +14,7 @@ All notable changes to divan are recorded here. The format follows
 
 - `divan agent setup` and `--remove` hold one lock from reading the ownership record through every agent CLI call to the last write, so a second concurrent run waits (up to 120 s, then stops with a clear message) instead of acting on stale state.
 - `divan agent setup` updates its ownership record under a file lock, so two setups cannot lose each other's entries, and warns on stderr (without failing the install) if it cannot write the record.
-- The remote check treats ssh and https as the same repository only on github.com, gitlab.com, bitbucket.org and codeberg.org. On any other host the two addresses must be equal as text after lower-casing the host, dropping a trailing `.git` or slash and an explicit default port: scp-style and `ssh://` forms differ, and so do different login users.
+- The remote check treats ssh and https as the same repository only on github.com, gitlab.com, bitbucket.org and codeberg.org. On any other host the two addresses must be equal as text after lower-casing the host, dropping a trailing slash and an explicit default port (a trailing `.git` is kept there): scp-style and `ssh://` forms differ, and so do different login users.
 - `divan land` runs every git command with hooks off, so a `pre-push` hook cannot run.
 - Hook state and the hook log folder are opened once with `O_DIRECTORY|O_NOFOLLOW` and used by descriptor: a symlinked, foreign or group/other-writable state folder is refused (the hook allows silently), and pruning deletes only old regular files with divan's own marker names. An existing `DIVAN_HOOK_LOG` folder must be private (yours, no group or other bits).
 - A closed stdout pipe makes a hook exit 0 quietly.
