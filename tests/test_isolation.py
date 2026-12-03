@@ -84,3 +84,16 @@ def test_profile_roots_auto_selects_by_cwd_and_keeps_confinement(world, tmp_path
     # explicit --profile still overrides cwd match
     r_explicit = world.run("corpora", "--profile", "default", cwd=work)
     assert "profile: default" in r_explicit.stdout
+
+
+def test_profile_roots_star_stays_in_one_folder_name(world, tmp_path):
+    import json
+    deep = tmp_path / "tp" / "x-funnel"
+    deep.mkdir(parents=True)
+    pat = str(tmp_path / "*-funnel")  # must not match tp/x-funnel
+    world.cfg.write_text(world.cfg.read_text()
+                         + f'\n[profiles.work]\ncorpora = ["team"]\nroots = [{json.dumps(pat)}]\n')
+    assert "profile: default" in world.run("corpora", cwd=deep).stdout
+    world.cfg.write_text(world.cfg.read_text().replace(f"roots = [{json.dumps(pat)}]", "roots = 5"))
+    r = world.run("corpora", cwd=deep)
+    assert r.returncode != 0 and "roots must be a string or list of strings" in r.stderr

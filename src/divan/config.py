@@ -1,5 +1,4 @@
 """User config (corpora, profiles) and per-corpus divan.toml."""
-import fnmatch
 import functools
 import hashlib
 import os
@@ -223,28 +222,20 @@ def _check_cache(cache: Path, corpora: dict) -> None:
                               "set DIVAN_CACHE to a folder outside every corpus")
 
 
-def _norm_match_path(p: Path | str) -> str:
-    s = Path(os.path.expanduser(str(p))).as_posix().rstrip("/")
-    return s.lower() if os.name == "nt" else s
-
-
-def _match_profile(profiles: dict, cwd: Path, base: Path) -> str | None:
-    """Pick the profile whose `roots` pattern matches `cwd` (or an ancestor); longest pattern wins."""
-    cur = cwd.resolve()
-    ancestors = [_norm_match_path(cur), *(_norm_match_path(p) for p in cur.parents)]
+def _match_profile(profiles: dict, cwd: Path | None, base: Path) -> str | None:
+    """The profile whose `roots` glob matches cwd or a folder above it; the longest pattern wins."""
+    try:
+        cur = (cwd or Path.cwd()).resolve()
+    except OSError:  # the working folder was deleted
+        return None
+    fold = str.lower if os.name == "nt" else str
+    folders = [fold(d.as_posix()) for d in (cur, *cur.parents)]
     best: tuple[int, str] | None = None
     for name, prof in profiles.items():
-        roots = prof.get("roots")
-        if not roots:
-            continue
-        if isinstance(roots, str):
-            roots = [roots]
-        for raw in roots:
-            pat = _norm_match_path(_expand(str(raw), base))
-            if any(fnmatch.fnmatchcase(a, pat) for a in ancestors):
-                score = len(pat)
-                if best is None or score > best[0]:
-                    best = (score, name)
+        for raw in _list(prof.get("roots"), f"[profiles.{name}] roots"):
+            pat = fold(_expand(raw, base).as_posix().rstrip("/"))
+            if any(glob_re(pat).match(d) for d in folders) and (best is None or len(pat) > best[0]):
+                best = (len(pat), name)
     return best[1] if best else None
 
 
@@ -280,7 +271,7 @@ def load_context(profile: str | None = None, path: str | None = None,
     profiles = data.get("profiles", {})
     pname = profile or env.get("DIVAN_PROFILE")
     if not pname:
-        pname = _match_profile(profiles, cwd or Path.cwd(), cfg_path.parent) or "default"
+        pname = _match_profile(profiles, cwd, cfg_path.parent) or "default"
     if pname not in profiles:
         if pname != "default":
             raise ConfigError(f"profile '{pname}' not found in {cfg_path}")
