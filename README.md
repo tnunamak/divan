@@ -132,7 +132,7 @@ roots = ["~/work/*"]          # optional; picked when divan runs in or under a m
 denylist_file = "~/.config/divan/denylist.txt"   # one literal or regex per line; stays local
 ```
 
-`roots` globs use the same rules as `exclude` (`*` stays inside one folder name); when several profiles match, the longest pattern wins. A profile opens only its own corpora's paths and index files (`~/.cache/divan/<corpus>.sqlite`, override the directory with `DIVAN_CACHE`). Labels are not the privacy boundary; the repo and the profile are.
+`roots` globs use the same rules as `exclude` (`*` stays inside one folder name); when several profiles match, the longest pattern wins, and a tie is an error. A relative root is read from the config file's folder. A profile opens only its own corpora's paths and index files (`~/.cache/divan/<corpus>.sqlite`, override the directory with `DIVAN_CACHE`). Labels are not the privacy boundary; the repo and the profile are.
 
 ### Per-corpus `divan.toml` (optional)
 
