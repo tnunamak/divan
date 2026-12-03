@@ -59,3 +59,57 @@ def test_profile_env_and_flag(world):
     assert "profile: team" in r.stdout and "private" not in r.stdout
     r = world.run("corpora", "--profile", "default", env_extra={"DIVAN_PROFILE": "team"})
     assert "profile: default" in r.stdout
+
+
+def test_profile_roots_auto_selects_by_cwd_and_keeps_confinement(world, tmp_path):
+    import json
+    work = tmp_path / "tp-funnel" / "src"
+    other = tmp_path / "personal-app"
+    work.mkdir(parents=True)
+    other.mkdir(parents=True)
+    pat = str(tmp_path / "tp-*")
+    world.cfg.write_text(
+        world.cfg.read_text()
+        + f'\n[profiles.work]\ncorpora = ["team"]\nwrite = "team"\nroots = [{json.dumps(pat)}]\n'
+    )
+    r_work = world.run("corpora", cwd=work)
+    assert r_work.returncode == 0, r_work.stderr
+    assert "profile: work" in r_work.stdout and "private" not in r_work.stdout
+    # private canary stays completely invisible when auto-selected into work
+    r_find = world.run("find", CANARY, cwd=work)
+    assert CANARY not in r_find.stdout
+    # outside tp-*, falls back to default
+    r_other = world.run("corpora", cwd=other)
+    assert "profile: default" in r_other.stdout
+    # explicit --profile still overrides cwd match
+    r_explicit = world.run("corpora", "--profile", "default", cwd=work)
+    assert "profile: default" in r_explicit.stdout
+
+
+def test_profile_roots_star_stays_in_one_folder_name(world, tmp_path):
+    import json
+    deep = tmp_path / "tp" / "x-funnel"
+    deep.mkdir(parents=True)
+    pat = str(tmp_path / "*-funnel")  # must not match tp/x-funnel
+    world.cfg.write_text(world.cfg.read_text()
+                         + f'\n[profiles.work]\ncorpora = ["team"]\nroots = [{json.dumps(pat)}]\n')
+    assert "profile: default" in world.run("corpora", cwd=deep).stdout
+    world.cfg.write_text(world.cfg.read_text().replace(f"roots = [{json.dumps(pat)}]", "roots = 5"))
+    r = world.run("corpora", cwd=deep)
+    assert r.returncode != 0 and "roots must be a string or list of strings" in r.stderr
+
+
+def test_profile_roots_relative_to_config_and_ties_refuse(world, tmp_path):
+    repo = tmp_path / "work" / "repo"
+    repo.mkdir(parents=True)
+    rel = f"../{tmp_path.name}/work"  # relative to the config file, through `..`
+    base = world.cfg.read_text()
+    world.cfg.write_text(base + f'\n[profiles.work]\ncorpora = ["team"]\nroots = ["{rel}"]\n')
+    assert "profile: work" in world.run("corpora", cwd=repo).stdout
+    world.cfg.write_text(base + f'\n[profiles.work]\ncorpora = ["team"]\nroots = ["{rel}"]\n'
+                         f'\n[profiles.work2]\ncorpora = ["team"]\nroots = ["{rel}"]\n')
+    r = world.run("corpora", cwd=repo)
+    assert r.returncode != 0 and "work, work2" in r.stderr and "private" not in r.stdout
+    world.cfg.write_text(base + '\n[profiles.work]\ncorpora = ["team"]\nroots = 5\n')
+    r = world.run("corpora", "--profile", "work", cwd=repo)
+    assert r.returncode != 0 and "roots must be a string or list of strings" in r.stderr
