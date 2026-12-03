@@ -11,7 +11,7 @@ CANARY = "zxqcanary-private-title"
 
 def write(p: Path, text: str):
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
+    p.write_text(text, encoding="utf-8", newline="\n")
 
 
 def minimal_env(home: Path, **extra: str) -> dict[str, str]:
