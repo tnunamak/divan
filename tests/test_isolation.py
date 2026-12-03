@@ -97,3 +97,19 @@ def test_profile_roots_star_stays_in_one_folder_name(world, tmp_path):
     world.cfg.write_text(world.cfg.read_text().replace(f"roots = [{json.dumps(pat)}]", "roots = 5"))
     r = world.run("corpora", cwd=deep)
     assert r.returncode != 0 and "roots must be a string or list of strings" in r.stderr
+
+
+def test_profile_roots_relative_to_config_and_ties_refuse(world, tmp_path):
+    repo = tmp_path / "work" / "repo"
+    repo.mkdir(parents=True)
+    rel = f"../{tmp_path.name}/work"  # relative to the config file, through `..`
+    base = world.cfg.read_text()
+    world.cfg.write_text(base + f'\n[profiles.work]\ncorpora = ["team"]\nroots = ["{rel}"]\n')
+    assert "profile: work" in world.run("corpora", cwd=repo).stdout
+    world.cfg.write_text(base + f'\n[profiles.work]\ncorpora = ["team"]\nroots = ["{rel}"]\n'
+                         f'\n[profiles.work2]\ncorpora = ["team"]\nroots = ["{rel}"]\n')
+    r = world.run("corpora", cwd=repo)
+    assert r.returncode != 0 and "work, work2" in r.stderr and "private" not in r.stdout
+    world.cfg.write_text(base + '\n[profiles.work]\ncorpora = ["team"]\nroots = 5\n')
+    r = world.run("corpora", "--profile", "work", cwd=repo)
+    assert r.returncode != 0 and "roots must be a string or list of strings" in r.stderr
