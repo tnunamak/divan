@@ -180,7 +180,7 @@ Undeclared files belong to no collection and stay searchable. Indexing skips onl
 - `divan skill` prints the agent skill (SKILL.md) for installing into an agent harness.
 - `divan corpora` the active profile, corpora, collections, index freshness and the last pull's result.
 
-Frontmatter is parsed as YAML with 1.2-style booleans (`no` stays a string).
+Frontmatter is YAML between `---` lines, parsed with 1.2-style booleans (`no` stays a string), or TOML between `+++` lines. An entry whose `status` is `superseded`, `deprecated` or `repealed`, or that has a `superseded_by`, is left out of `find` unless you pass `--all` or `--collection`.
 
 ## CI
 

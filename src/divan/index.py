@@ -1,6 +1,7 @@
 """One FTS5 index per corpus, outside git, updated incrementally under a file lock."""
 import contextlib
 import fcntl
+import json
 import os
 import re
 import sqlite3
@@ -11,9 +12,9 @@ from .config import Corpus
 from .doc import fm_json, parse
 from .safe import is_inside
 
-SKIP_DIRS = {".git", ".ishoo", "node_modules", "__pycache__", ".venv", ".worktrees"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".worktrees"}
 ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"}  # the corpus's own docs, at its root only
-STALE_STATUSES = {"superseded", "repealed", "deprecated"}
+STALE_STATUSES = {"superseded", "repealed", "deprecated"}  # hidden from default search, like search = false
 BODY_CAP = 200_000
 SCHEMA = 7
 
@@ -80,16 +81,11 @@ def _tag(cfg, rel):
     return col.name, int(col.search), depth_w * col.weight
 
 
-def _is_superseded(fm: dict) -> bool:
-    status = str(fm.get("status") or "").strip().lower()
-    if status in STALE_STATUSES:
-        return True
-    sup = fm.get("superseded_by")
-    return bool(sup)
+def _stale(fm: dict) -> bool:
+    return str(fm.get("status") or "").strip().lower() in STALE_STATUSES or bool(fm.get("superseded_by"))
 
 
 def refresh(db, corpus: Corpus):
-    import json
     cfg = corpus.cfg
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -110,17 +106,16 @@ def refresh(db, corpus: Corpus):
             col, srch, w = _tag(cfg, rel)
             if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
                 if retag:
-                    old_fm = json.loads(old[3]) if old[3] else {}
-                    eff_srch = 0 if _is_superseded(old_fm) else srch
+                    stale = _stale(json.loads(old[3]) if old[3] else {})
                     db.execute("UPDATE meta SET collection=?,searchable=?,w=? WHERE id=?",
-                               (col, eff_srch, w, old[2]))
+                               (col, 0 if stale else srch, w, old[2]))
                 continue
             try:
                 text = full.read_text(encoding="utf-8", errors="replace")[:BODY_CAP * 2]
             except OSError:
                 continue
             d = parse(text, full.name)
-            if _is_superseded(d.fm):
+            if _stale(d.fm):
                 srch = 0
             if old:
                 db.execute("DELETE FROM fts WHERE rowid=?", (old[2],))
