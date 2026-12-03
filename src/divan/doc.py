@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import tomllib
 from dataclasses import dataclass, field
 
 import yaml
@@ -20,6 +21,7 @@ _Loader.add_implicit_resolver(
 )
 
 _FM = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.S | re.M)
+_TOML_FM = re.compile(r"\A\+\+\+[ \t]*\r?\n(.*?)^\+\+\+[ \t]*\r?$", re.S | re.M)
 
 
 @dataclass
@@ -43,6 +45,19 @@ def _lenient(raw: str) -> dict:
     return fm
 
 
+def _lenient_toml(raw: str) -> dict:
+    """The top-level assignments that parse on their own, from TOML frontmatter that does not."""
+    fm = {}
+    for line in raw.splitlines():
+        if line.lstrip().startswith("["):   # a table: keys after it are not top-level
+            break
+        try:
+            fm.update(tomllib.loads(line))
+        except tomllib.TOMLDecodeError:
+            pass
+    return _norm(fm)
+
+
 def _norm(v):
     if isinstance(v, dict):
         return {str(k): _norm(x) for k, x in v.items()}
@@ -56,6 +71,7 @@ def _norm(v):
 def parse(text: str, name: str) -> Doc:
     fm, body, err, has, end_line = {}, text, None, False, 0
     m = _FM.match(text)
+    mt = None if m else _TOML_FM.match(text)
     if m:
         has = True
         body = text[m.end():]
@@ -70,6 +86,16 @@ def parse(text: str, name: str) -> Doc:
         except Exception as e:  # yaml.YAMLError or ValueError
             err = f"frontmatter does not parse: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
             fm = _lenient(m.group(1))
+    elif mt:
+        has = True
+        body = text[mt.end():]
+        end_line = text.count("\n", 0, mt.end()) + 1
+        try:
+            data = tomllib.loads(mt.group(1))
+            fm = _norm(data)
+        except Exception as e:
+            err = f"frontmatter does not parse: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
+            fm = _lenient_toml(mt.group(1))
     title = str(fm.get("title") or "").strip()
     if not title:
         h = re.search(r"^#\s+(.+)$", body, re.M)

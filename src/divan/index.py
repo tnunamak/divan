@@ -1,6 +1,7 @@
 """One FTS5 index per corpus, outside git, updated incrementally under a file lock."""
 import contextlib
 import fcntl
+import json
 import os
 import re
 import sqlite3
@@ -13,8 +14,9 @@ from .safe import is_inside
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".worktrees"}
 ROOT_DOCS = {"README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"}  # the corpus's own docs, at its root only
+STALE_STATUSES = {"superseded", "repealed", "deprecated"}  # hidden from default search, like search = false
 BODY_CAP = 200_000
-SCHEMA = 6
+SCHEMA = 7
 
 
 def is_excluded(rel: str, cfg) -> bool:
@@ -79,6 +81,10 @@ def _tag(cfg, rel):
     return col.name, int(col.search), depth_w * col.weight
 
 
+def _stale(fm: dict) -> bool:
+    return str(fm.get("status") or "").strip().lower() in STALE_STATUSES or bool(fm.get("superseded_by"))
+
+
 def refresh(db, corpus: Corpus):
     cfg = corpus.cfg
     db.execute("BEGIN IMMEDIATE")
@@ -88,7 +94,7 @@ def refresh(db, corpus: Corpus):
             db.execute("DELETE FROM fts")
             db.execute("INSERT OR REPLACE INTO kv VALUES('root',?)", (str(corpus.root),))
         retag = _kv(db, "cfg") != cfg.fingerprint
-        known = {r[0]: r[1:] for r in db.execute("SELECT path,mtime_ns,size,id FROM meta")}
+        known = {r[0]: r[1:] for r in db.execute("SELECT path,mtime_ns,size,id,fm FROM meta")}
         seen = set()
         for rel, full in walk_md(corpus.root, corpus.cfg):
             try:
@@ -100,14 +106,17 @@ def refresh(db, corpus: Corpus):
             col, srch, w = _tag(cfg, rel)
             if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
                 if retag:
+                    stale = _stale(json.loads(old[3]) if old[3] else {})
                     db.execute("UPDATE meta SET collection=?,searchable=?,w=? WHERE id=?",
-                               (col, srch, w, old[2]))
+                               (col, 0 if stale else srch, w, old[2]))
                 continue
             try:
                 text = full.read_text(encoding="utf-8", errors="replace")[:BODY_CAP * 2]
             except OSError:
                 continue
             d = parse(text, full.name)
+            if _stale(d.fm):
+                srch = 0
             if old:
                 db.execute("DELETE FROM fts WHERE rowid=?", (old[2],))
                 db.execute("DELETE FROM meta WHERE id=?", (old[2],))
@@ -118,7 +127,7 @@ def refresh(db, corpus: Corpus):
             summary = str(d.fm.get("summary") or d.fm.get("description") or "")
             db.execute("INSERT INTO fts(rowid,title,tags,body,summary) VALUES(?,?,?,?,?)",
                        (cur.lastrowid, d.title, d.tags, d.body[:BODY_CAP], summary))
-        for rel, (_, _, rid) in known.items():
+        for rel, (_, _, rid, _) in known.items():
             if rel not in seen:
                 db.execute("DELETE FROM fts WHERE rowid=?", (rid,))
                 db.execute("DELETE FROM meta WHERE id=?", (rid,))
