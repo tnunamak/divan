@@ -170,7 +170,13 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
         os.close(lfd)   # Windows cannot rename a file that is still open
         lfd = None
         git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
-        os.replace(index_lock, real)
+        try:
+            os.replace(index_lock, real)   # on Windows, fails while another program holds the index open
+        except OSError:
+            # Never leave the branch ahead of the index: a commit would then undo the pull. Moved
+            # back, the branch is where a failed update-ref leaves it, and the next pull adopts the files.
+            git(top, "update-ref", "-m", "divan pull: undo", f"refs/heads/{branch}", head, tip, check=False)
+            raise
         committed = True
     finally:
         if lfd is not None:
@@ -202,8 +208,11 @@ def pull_corpus(c: Corpus) -> Result:
     except OSError as e:
         return _recorded(c, res("failed", f"cannot open the pull lock: {e}"))
     try:
-        if not lock.try_lock(lockf.fileno()):
-            return res("busy", "another pull is running")
+        try:
+            if not lock.try_lock(lockf.fileno()):
+                return res("busy", "another pull is running")
+        except OSError as e:
+            return _recorded(c, res("failed", f"cannot lock the pull lock: {e}"))
         try:
             r = _pull_locked(c, top, gitdir, res)
         except (ConfigError, subprocess.SubprocessError, OSError) as e:

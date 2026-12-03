@@ -284,3 +284,27 @@ def test_an_update_that_fails_after_writing_files_is_finished_by_the_next_pull(w
     assert pull.pull_corpus(c).status == "updated"   # the next pull adopts the files already written
     assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
     assert g(world.team, "show", ":staged.md") == "a staged draft\n"
+
+
+def test_an_index_that_cannot_be_replaced_moves_the_branch_back(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    write(world.team / "staged.md", "a staged draft\n")
+    g(world.team, "add", "staged.md")
+    teammate(world, {"notes/new.md": NOTE})
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    head, index_before = g(world.team, "rev-parse", "HEAD"), (world.team / ".git" / "index").read_bytes()
+    real_replace = pull.os.replace
+
+    def index_is_held_open(src, dst, *a, **kw):
+        if Path(dst).name == "index":
+            raise PermissionError("simulated: the index is open in another program")
+        return real_replace(src, dst, *a, **kw)
+    monkeypatch.setattr(pull.os, "replace", index_is_held_open)
+    assert pull.pull_corpus(c).status == "failed"
+    assert g(world.team, "rev-parse", "HEAD") == head   # never ahead of the index
+    assert (world.team / ".git" / "index").read_bytes() == index_before
+    assert not (world.team / ".git" / "index.lock").exists()
+    monkeypatch.setattr(pull.os, "replace", real_replace)
+    assert pull.pull_corpus(c).status == "updated"
+    assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
