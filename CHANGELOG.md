@@ -3,17 +3,18 @@
 All notable changes to divan are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.2.4 - 2026-12-03
 
 ### Added
 
-- Native Windows support across all `divan` commands (file locking via `msvcrt`, automatic background pulls, Windows-safe private hook directories and watchdog timer, PowerShell installer `install.ps1`, Windows user-path leak detection in `divan check`, and `windows-latest` in CI).
+- divan runs natively on Windows: every command, the background pull and the agent hooks. Install it with the PowerShell installer `install.ps1`. `divan check` also flags Windows user paths (`C:\Users\<name>`). On Windows divan's private-folder checks do not run; `SECURITY.md` says what that means.
+- A profile can name the folders it belongs to with `roots`. Run divan in or under one of them and it picks that profile without `--profile` or `DIVAN_PROFILE`. The longest matching pattern wins; when two profiles match equally, divan stops and asks you to choose.
+- Entries can use TOML frontmatter between `+++` lines. An entry marked `superseded`, `deprecated` or `repealed`, or with a `superseded_by`, no longer shows up in `divan find` unless you pass `--all` or `--collection`.
 
 ### Fixed
 
-- divan runs the `git` found through the absolute entries of `PATH`, never one in the current folder. On Windows a `git.exe` inside a cloned corpus would otherwise have run when you worked there.
-- `divan land` now uses POSIX forward slashes and `100644` file modes when building commits on Windows, and `divan new` refuses to write through a dangling symlink on Windows.
-- `divan agent setup` resolves agent binaries via `shutil.which` so Windows `.cmd`/`.bat` shims execute cleanly, and handles non-interactive `NUL` stdin cleanly on Windows.
+- divan runs only the `git` and agent programs found through the absolute entries of `PATH`, never ones in the current folder. On Windows a `git.exe` or `claude.cmd` inside a cloned corpus would otherwise have run when you worked there.
+- On Windows, `divan land` builds commits with forward-slash paths and normal file modes, and `divan new` refuses to write through a dangling link.
 
 ## 0.2.3 - 2026-12-02
 
