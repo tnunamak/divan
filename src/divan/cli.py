@@ -26,8 +26,17 @@ def _emit(obj):
     print(json.dumps(obj, indent=2, ensure_ascii=False))
 
 
+def _auto_pull(ctx: Context):
+    from . import pull, settings
+    try:
+        pull.maybe_start(ctx, settings.values()["auto_pull"])
+    except Exception:
+        pass
+
+
 def cmd_find(ctx: Context, a):
     corpora = ctx.select(a.corpus)
+    _auto_pull(ctx)
     sections = []
     for c in corpora:
         with ix.session(ctx, c, rebuild=a.rebuild) as db:
@@ -241,6 +250,7 @@ def cmd_list(ctx: Context, a):
 
 
 def cmd_corpora(ctx: Context, a):
+    from . import pull
     info = []
     for c in ctx.corpora.values():
         st = ix.status(ctx, c)
@@ -248,7 +258,8 @@ def cmd_corpora(ctx: Context, a):
         info.append({"name": c.name, "path": str(c.root), "remote": c.remote, "shared": cfg.shared,
                      "write": c.name == ctx.write,
                      "collections": [{"name": k.name, "path": k.paths, "weight": k.weight,
-                                      "search": k.search} for k in cfg.collections], **st})
+                                      "search": k.search} for k in cfg.collections],
+                     "pull": pull.last(c), **st})
     if a.json:
         _emit({"profile": ctx.profile, "write": ctx.write, "corpora": info})
         return 0
@@ -261,12 +272,27 @@ def cmd_corpora(ctx: Context, a):
         for k in i["collections"]:
             print(f"    collection {k['name']}: {', '.join(k['path'])}"
                   + ("" if k["search"] else "  (not in default search)"))
+        p = i["pull"]
+        if p:
+            ok = datetime.datetime.fromtimestamp(p["ok"]).strftime("%Y-%m-%d %H:%M") if p.get("ok") else "never"
+            print(f"    pull: {p['status']}: {p['message']}  (last up to date: {ok})")
         if i["updated"] is None:
             print("    index: not built yet")
         else:
             when = datetime.datetime.fromtimestamp(i["updated"]).strftime("%Y-%m-%d %H:%M")
             print(f"    index: {i['indexed']} files, updated {when}, {i['stale']} stale")
     return 0
+
+
+def cmd_pull(ctx: Context, a):
+    from . import pull
+    results = pull.pull(ctx, a.corpus)
+    if a.json:
+        _emit({"profile": ctx.profile, "corpora": [r.__dict__ for r in results]})
+    elif not a.quiet:
+        for r in results:
+            print(f"{r.corpus}: {r.status}: {r.message}")
+    return 1 if any(r.status == "failed" for r in results) else 0
 
 
 def cmd_skill(ctx, a):
@@ -341,7 +367,7 @@ def build_parser():
     p.add_argument("--var", action="append", metavar="KEY=VALUE", help="value for a {key} placeholder (repeatable)")
     p.set_defaults(fn=cmd_new)
 
-    p = sub.add_parser("land", parents=[cm], help="commit exactly these files, pull --rebase, push")
+    p = sub.add_parser("land", parents=[cm], help="commit exactly these files on the remote branch and push")
     p.add_argument("files", nargs="+")
     p.add_argument("-m", required=True, help="commit message")
     p.set_defaults(fn=cmd_land)
@@ -372,6 +398,11 @@ def build_parser():
     p = sub.add_parser("corpora", parents=[cm], help="show the active profile and its corpora")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_corpora)
+    p = sub.add_parser("pull", parents=[cm], help="update corpus clones from their remotes (fast-forward only; keeps local work)")
+    p.add_argument("--corpus", action="append", help="limit to a corpus (repeatable)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--quiet", action="store_true", help="print nothing (the background pull uses this)")
+    p.set_defaults(fn=cmd_pull)
     p = sub.add_parser("skill", help="print the agent skill (SKILL.md) to install in an agent harness")
     p.set_defaults(fn=cmd_skill, needs_config=False)
     p = sub.add_parser("join", help="clone a knowledge-base repo and register it in your config")

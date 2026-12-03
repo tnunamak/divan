@@ -14,6 +14,13 @@ All notable changes to divan are recorded here. The format follows
 - `divan land` now uses POSIX forward slashes and `100644` file modes when building commits on Windows, and `divan new` refuses to write through a dangling symlink on Windows.
 - `divan agent setup` resolves agent binaries via `shutil.which` so Windows `.cmd`/`.bat` shims execute cleanly, and handles non-interactive `NUL` stdin cleanly on Windows.
 
+## 0.2.3 - 2026-12-02
+
+### Added
+
+- Corpus clones now stay up to date on their own. Before, search only ever saw what was in your clone, so teammates' notes and a bot's nightly digests never appeared unless you ran `git pull` by hand. At session start (and on `divan find`), at most once an hour, divan starts `divan pull` in the background. It fast-forwards each clone from its configured remote and never overwrites local work: a clone with local edits to an incoming file, local commits, another branch checked out or a merge in progress is left alone, and the reason is recorded. A note you landed no longer blocks the update (a plain `git pull` refuses it as an untracked file). The session note names any corpus the last pull could not update, and `divan corpora` shows the last result. Turn it off with `divan agent set auto_pull off`.
+- `divan pull [--corpus C] [--json] [--quiet]` runs the same update on demand.
+
 ## 0.2.2 - 2026-12-02
 
 ### Fixed

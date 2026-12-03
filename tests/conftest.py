@@ -27,6 +27,13 @@ def minimal_env(home: Path, **extra: str) -> dict[str, str]:
     return env
 
 
+@pytest.fixture(autouse=True)
+def private_state(tmp_path, monkeypatch):
+    """No test reads or writes the real XDG state dir (hook markers, pull records) or the real config."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    monkeypatch.setenv("DIVAN_CONFIG", str(tmp_path / "no-real-config" / "config.toml"))
+
+
 @pytest.fixture
 def world(tmp_path):
     priv, team = tmp_path / "private", tmp_path / "team"

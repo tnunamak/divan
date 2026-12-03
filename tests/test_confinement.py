@@ -182,7 +182,7 @@ def test_land_publishes_only_its_own_commit_not_other_local_ones(world):
     r = world.run("land", str(world.team / "notes" / "g.md"), "-m", "g", "--profile", "team")
     assert r.returncode == 0, r.stderr
     assert git(bare, "log", "--format=%s", "main").split() == ["g", "init"]
-    assert "git pull" in r.stderr
+    assert "divan pull" in r.stderr
     assert git(world.team, "log", "--format=%s", "-1") == "local only\n"  # local branch untouched
 
 
@@ -338,7 +338,7 @@ def test_land_leaves_local_files_untouched_and_reports_the_sha(world):
     assert r.returncode == 0, r.stderr
     after = {p: p.read_bytes() for p in world.team.rglob("*") if p.is_file() and ".git" not in p.parts}
     assert after == before and git(world.team, "rev-parse", "HEAD") == head
-    assert git(bare, "rev-parse", "main").strip() in r.stderr and "git pull" in r.stderr
+    assert git(bare, "rev-parse", "main").strip() in r.stderr and "divan pull" in r.stderr
 
 
 def test_land_refuses_when_push_url_differs_from_fetch_url(world):

@@ -1,12 +1,13 @@
 """`divan hook <agent> <event>`: the agent-side half of "search before research, save after".
 
 The hook never breaks the agent: every failure path exits 0 with no output.
-It makes no network calls and writes only small per-session state files under
-the XDG state dir. Each behaviour can be changed or turned off in the `[agent]`
+It makes no network calls itself and writes only small per-session state files under
+the XDG state dir. SessionStart may start a detached `divan pull` (see pull.py) and never waits for it. Each behaviour can be changed or turned off in the `[agent]`
 table of the user config (see settings.py), or all at once with DIVAN_AGENT=off.
 
 Behaviour, by event:
-  SessionStart  add the standing rule and the corpora this profile sees.
+  SessionStart  add the standing rule and the corpora this profile sees; start a background pull
+                (at most hourly) and mention any corpus the last pull could not update.
   PreToolUse    on a web research tool, deny the first call if `divan find` has not run.
   PostToolUse   record `divan find`, `divan land`, and web research (reminder once).
   PreCompact    if research happened and nothing was landed, remind. (Not in Antigravity.)
@@ -323,27 +324,48 @@ def out_note_to_user(agent: str, text: str):
 
 # ---- handlers --------------------------------------------------------------
 
-def _corpora_line() -> str:
+def _context():
     try:
         from .config import load_context
-        ctx = load_context(None, None)
+        return load_context(None, None)
     except Exception:
-        return ""
-    if not ctx.corpora:
+        return None
+
+
+def _corpora_line(ctx) -> str:
+    if ctx is None or not ctx.corpora:
         return ""
     names = ", ".join(c.name + (" (write)" if c.name == ctx.write else "") for c in ctx.corpora.values())
     return (f"Corpora in profile '{ctx.profile}': {names}. "
             "Run `divan guide <corpus>` before writing to one.")
 
 
+def _pull_lines(ctx, cfg) -> list[str]:
+    """Start a background pull if one is due; report corpora the previous pull could not update."""
+    if ctx is None:
+        return []
+    from . import pull
+    try:
+        pull.maybe_start(ctx, cfg["auto_pull"])
+        lines = pull.problems(ctx) if cfg["auto_pull"] else []
+    except Exception:
+        return []
+    if lines:
+        lines.append("Search results may be out of date; `divan pull` retries and prints the reason.")
+    return lines
+
+
 def session_start(ev, st, cfg):
     prune()
+    ctx = _context()
+    pulls = _pull_lines(ctx, cfg)
     if not cfg["session_note"]:
         return None
     lines = ["divan knowledge base is installed.", RULE]
-    c = _corpora_line()
+    c = _corpora_line(ctx)
     if c:
         lines.append(c)
+    lines += pulls
     extra = settings.note_extra_text(cfg["note_extra"])
     if extra:
         lines.append(extra)
