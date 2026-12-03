@@ -1,6 +1,5 @@
 """One FTS5 index per corpus, outside git, updated incrementally under a file lock."""
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -8,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import lock
 from .config import Corpus
 from .doc import fm_json, parse
 from .safe import is_inside
@@ -44,12 +44,9 @@ def walk_md(root: Path, cfg=None, only_indexable=True):
 @contextlib.contextmanager
 def locked(db_path: Path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(db_path) + ".lock", "w") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lf, fcntl.LOCK_UN)
+    with open(str(db_path) + ".lock", "a") as lf:
+        lock.lock(lf.fileno())
+        yield
 
 
 def _connect(path: Path) -> sqlite3.Connection:

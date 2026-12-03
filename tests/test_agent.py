@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from conftest import minimal_env
 
 STUB = """#!/bin/sh
 echo "$0 $@" >> "$STUB_LOG"
@@ -15,15 +16,44 @@ if [ -n "$STUB_FAIL" ]; then case "$*" in *"$STUB_FAIL"*) exit 1;; esac; fi
 exit ${STUB_EXIT:-0}
 """
 
+PY_STUB = """import os, sys
+name = sys.argv[1]
+args = sys.argv[2:]
+joined = " ".join(args)
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+    f.write(f"{name} {joined}\\n")
+if len(args) >= 2 and f"{args[0]} {args[1]}" == "plugin list" and os.environ.get("STUB_LIST"):
+    sys.stdout.write(open(os.environ["STUB_LIST"], encoding="utf-8").read())
+say = os.environ.get("STUB_SAY", "")
+if say and say in joined:
+    print("already added")
+    sys.exit(1)
+fail = os.environ.get("STUB_FAIL", "")
+if fail and fail in joined:
+    sys.exit(1)
+sys.exit(int(os.environ.get("STUB_EXIT", "0") or "0"))
+"""
+
+
+def _write_stub(bin_, name, script_py=None, script_sh=None):
+    if os.name == "nt":
+        py = bin_ / f"_{name}_stub.py"
+        py.write_text(script_py or PY_STUB, encoding="utf-8")
+        cmd = bin_ / f"{name}.cmd"
+        cmd.write_text(f'@echo off\r\n"{sys.executable}" "{py}" {name} %*\r\n', encoding="utf-8")
+        return cmd
+    f = bin_ / name
+    f.write_text(script_sh or STUB)
+    f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    return f
+
 
 @pytest.fixture
 def box(tmp_path):
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     for n in ("claude", "codex", "agy"):
-        f = bin_ / n
-        f.write_text(STUB)
-        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+        _write_stub(bin_, n)
     log = tmp_path / "log"
     log.write_text("")
     codex_home = tmp_path / "codexhome"
@@ -31,10 +61,17 @@ def box(tmp_path):
     listing.write_text("[]")
 
     def run(*args, path=None, extra=None):
-        env = {"PATH": path if path is not None else f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path),
+        base = minimal_env(tmp_path)
+        if path is not None:
+            base["PATH"] = path
+        elif os.name == "nt":
+            base["PATH"] = str(bin_) + os.pathsep + base.get("PATH", "")
+        else:
+            base["PATH"] = f"{bin_}:/usr/bin:/bin"
+        env = {**base,
                "STUB_LOG": str(log), "STUB_LIST": str(listing), "CODEX_HOME": str(codex_home),
+               "PYTHONPATH": os.pathsep.join(sys.path),
                **(extra or {})}
-        env["PYTHONPATH"] = os.pathsep.join(sys.path)
         return subprocess.run([sys.executable, "-m", "divan", "agent", "setup", *args], env=env,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
@@ -43,7 +80,7 @@ def box(tmp_path):
 
     b = B()
     b.run, b.log, b.codex_home, b.listing, b.bin = run, log, codex_home, listing, bin_
-    b.calls = lambda: [os.path.basename(l.split(" ", 1)[0]) + " " + l.split(" ", 1)[1].strip() for l in log.read_text().splitlines()]
+    b.calls = lambda: [os.path.basename(l.split(" ", 1)[0]).removesuffix(".cmd").removesuffix(".CMD") + " " + l.split(" ", 1)[1].strip() for l in log.read_text().splitlines()]
     return b
 
 
@@ -99,8 +136,9 @@ def test_client_flag_limits_and_remove(box):
 
 
 def test_missing_agent_is_skipped_and_named_missing_is_an_error(box):
-    (box.bin / "codex").unlink()
-    (box.bin / "agy").unlink()
+    ext = ".cmd" if os.name == "nt" else ""
+    (box.bin / f"codex{ext}").unlink()
+    (box.bin / f"agy{ext}").unlink()
     r = box.run("--status", path=str(box.bin))
     assert "codex: not installed on this machine" in r.stdout and "antigravity: not installed" in r.stdout
     r = box.run("-y", "--client", "codex", path=str(box.bin))
@@ -192,8 +230,17 @@ def test_remove_leaves_a_plugin_installed_by_hand(box):
 
 def test_an_ambiguous_already_reply_is_not_recorded_as_ours(box):
     # exit 0 but the text says "already": success, yet divan does not claim it
-    (box.bin / "claude").write_text('#!/bin/sh\necho "claude $*" >> "$STUB_LOG"\n'
-                                    'case "$*" in *"marketplace add"*) echo "already there, nothing to do";; esac\nexit 0\n')
+    _write_stub(
+        box.bin, "claude",
+        script_py=(
+            'import os, sys\n'
+            'joined = " ".join(sys.argv[2:])\n'
+            'with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f: f.write(f"claude {joined}\\n")\n'
+            'if "marketplace add" in joined: print("already there, nothing to do")\n'
+            'sys.exit(0)\n'
+        ),
+        script_sh='#!/bin/sh\necho "claude $*" >> "$STUB_LOG"\ncase "$*" in *"marketplace add"*) echo "already there, nothing to do";; esac\nexit 0\n',
+    )
     r = box.run("-y", "--client", "claude")
     assert r.returncode == 0, r.stderr
     rec = json.loads((box.log.parent / ".local" / "state" / "divan" / "agent-setup.json").read_text())
@@ -201,7 +248,9 @@ def test_an_ambiguous_already_reply_is_not_recorded_as_ours(box):
 
 
 def test_nonzero_exit_with_an_unrelated_already_is_a_failure(box):
-    (box.bin / "claude").write_text('#!/bin/sh\necho "disk already full" >&2\nexit 1\n')
+    _write_stub(box.bin, "claude",
+                script_py='import sys; print("disk already full", file=sys.stderr); sys.exit(1)\n',
+                script_sh='#!/bin/sh\necho "disk already full" >&2\nexit 1\n')
     r = box.run("-y", "--client", "claude")
     assert r.returncode == 1 and "failed" in r.stderr
 
@@ -271,18 +320,49 @@ exit 0
 """
 
 
+SLOW_CLAUDE_PY = """import os, sys, time
+args = sys.argv[2:]
+joined = " ".join(args)
+ppid = os.environ.get("TEST_RUN") or str(os.getppid())
+if joined.startswith("plugin list"):
+    with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+        f.write(f"list {ppid}\\n")
+    sys.stdout.write(open(os.environ["STUB_LIST"], encoding="utf-8").read())
+    sys.exit(0)
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+    f.write(f"start {ppid} {joined}\\n")
+time.sleep(0.6)
+st = os.environ["STUB_STATE"]
+if "marketplace add" in joined:
+    if os.path.exists(st) and "m" in open(st, encoding="utf-8").read():
+        print("already added")
+        with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+            f.write(f"end {ppid}\\n")
+        sys.exit(1)
+    with open(st, "a", encoding="utf-8") as f:
+        f.write("m\\n")
+elif "plugin install" in joined:
+    with open(st, "a", encoding="utf-8") as f:
+        f.write("p\\n")
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+    f.write(f"end {ppid}\\n")
+sys.exit(0)
+"""
+
+
 def test_concurrent_setups_are_serialized_and_the_ledger_matches_the_cli(box, tmp_path):
-    claude = box.bin / "claude"
-    claude.write_text(SLOW_CLAUDE)
+    _write_stub(box.bin, "claude", script_py=SLOW_CLAUDE_PY, script_sh=SLOW_CLAUDE)
     state = tmp_path / "cli-state"
-    env = {"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(box.log),
+    base = minimal_env(tmp_path)
+    base["PATH"] = (str(box.bin) + os.pathsep + base.get("PATH", "")) if os.name == "nt" else f"{box.bin}:/usr/bin:/bin"
+    env = {**base, "STUB_LOG": str(box.log),
            "STUB_LIST": str(box.listing), "STUB_STATE": str(state), "CODEX_HOME": str(box.codex_home),
            "PYTHONPATH": os.pathsep.join(sys.path)}
     cmd = [sys.executable, "-m", "divan", "agent", "setup", "-y", "--client", "claude"]
-    p1 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p1 = subprocess.Popen(cmd, env={**env, "TEST_RUN": "run1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     import time as _t
     _t.sleep(0.3)                       # the first run is inside its first slow CLI call
-    p2 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p2 = subprocess.Popen(cmd, env={**env, "TEST_RUN": "run2"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     o1, e1 = p1.communicate(timeout=60)
     o2, e2 = p2.communicate(timeout=60)
     assert p1.returncode == 0 and p2.returncode == 0, (e1, e2)
@@ -304,7 +384,9 @@ def test_concurrent_setups_are_serialized_and_the_ledger_matches_the_cli(box, tm
 def test_a_second_setup_gives_up_after_the_lock_timeout(box, tmp_path):
     from divan.tomledit import locked
     from pathlib import Path
-    env = {"PATH": f"{box.bin}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(box.log),
+    base = minimal_env(tmp_path)
+    base["PATH"] = (str(box.bin) + os.pathsep + base.get("PATH", "")) if os.name == "nt" else f"{box.bin}:/usr/bin:/bin"
+    env = {**base, "STUB_LOG": str(box.log),
            "STUB_LIST": str(box.listing), "CODEX_HOME": str(box.codex_home), "DIVAN_SETUP_LOCK_TIMEOUT": "0.4",
            "PYTHONPATH": os.pathsep.join(sys.path)}
     with locked(Path(tmp_path / ".local" / "state" / "divan" / "agent-setup.json")):
@@ -314,6 +396,7 @@ def test_a_second_setup_gives_up_after_the_lock_timeout(box, tmp_path):
     assert not any("install" in c or " add " in c for c in box.calls())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_setup_makes_an_old_open_state_folder_private(box, tmp_path):
     d = tmp_path / ".local" / "state" / "divan" / "hooks"
     d.mkdir(parents=True)
@@ -323,6 +406,7 @@ def test_setup_makes_an_old_open_state_folder_private(box, tmp_path):
     assert "Made" in r.stdout and (d.stat().st_mode & 0o777) == 0o700
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_setup_declined_leaves_the_state_folder_alone(box, tmp_path):
     d = tmp_path / ".local" / "state" / "divan" / "hooks"
     d.mkdir(parents=True)
@@ -331,6 +415,7 @@ def test_setup_declined_leaves_the_state_folder_alone(box, tmp_path):
     assert r.returncode == 1 and (d.stat().st_mode & 0o777) == 0o775
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_setup_with_nothing_to_install_still_repairs_the_state_folder(box, tmp_path):
     box.listing.write_text(json.dumps([{"id": "divan@divan", "name": "divan"}]))
     (box.codex_home / "plugins" / "cache" / "divan" / "divan").mkdir(parents=True)

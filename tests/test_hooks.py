@@ -60,7 +60,7 @@ def test_session_start_lists_corpora_and_guide(state):
     kb = state / "kb"
     kb.mkdir()
     (state / "cfg" / "config.toml").write_text(
-        f'[corpora.notes]\npath = "{kb}"\n[profiles.default]\ncorpora = ["notes"]\nwrite = "notes"\n')
+        f'[corpora.notes]\npath = {json.dumps(str(kb))}\n[profiles.default]\ncorpora = ["notes"]\nwrite = "notes"\n')
     text = go("claude", "SessionStart")["hookSpecificOutput"]["additionalContext"]
     assert "notes (write)" in text and "divan guide" in text
 
@@ -335,6 +335,7 @@ def test_stdin_that_never_closes_is_cut_off_at_the_deadline(state):
         p.kill()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="os.mkfifo is POSIX-only")
 def test_slow_transcript_read_is_cut_off_at_the_deadline(state):
     fifo = state / "rollout.fifo"
     os.mkfifo(fifo)   # open() blocks until a writer appears; none ever does
@@ -384,6 +385,7 @@ def test_output_that_blocks_on_a_full_pipe_is_cut_off_at_the_deadline(state):
         p.stdout.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_hook_log_is_private(state):
     logdir = state / "hl"
     env = _hook_env(state, DIVAN_HOOK_LOG=str(logdir))
@@ -395,6 +397,7 @@ def test_hook_log_is_private(state):
     assert {f.suffix for f in files} == {".stdin", ".stdout"}      # nothing else is written there
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_hook_log_refuses_a_group_or_world_writable_folder(state):
     logdir = state / "open"
     logdir.mkdir()
@@ -431,6 +434,7 @@ def test_symlinked_state_dir_is_never_followed_or_pruned_through(state):
     assert sorted(p.name for p in victim.iterdir()) == sorted(f.name for f in bait)   # nothing created either
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_group_writable_state_dir_is_refused(state):
     d = state / "state" / "divan" / "hooks"
     d.mkdir(parents=True)
@@ -439,6 +443,7 @@ def test_group_writable_state_dir_is_refused(state):
     assert list(d.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_open_state_dir_is_reported_then_fixed(state):
     d = state / "state" / "divan" / "hooks"
     d.mkdir(parents=True)
@@ -454,6 +459,7 @@ def test_open_state_dir_is_reported_then_fixed(state):
     assert go("claude", "PreToolUse", sid="fx", **web("claude")) is not None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_state_dir_check_does_not_follow_a_link(state):
     real = state / "elsewhere"
     real.mkdir()
@@ -464,11 +470,13 @@ def test_state_dir_check_does_not_follow_a_link(state):
     assert (real.stat().st_mode & 0o777) == 0o775
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_state_dir_created_by_divan_is_private(state):
     go("claude", "PostToolUse", sid="pr", **web("claude"))
     assert ((state / "state" / "divan" / "hooks").stat().st_mode & 0o777) == 0o700
 
 
+@pytest.mark.skipif(os.name == "nt", reason="os.utime follow_symlinks=False is POSIX-only")
 def test_prune_removes_only_old_regular_marker_files(state):
     go("claude", "PostToolUse", sid="p1", **web("claude"))
     d = state / "state" / "divan" / "hooks"
@@ -499,6 +507,7 @@ def test_closed_pipe_on_stdout_exits_zero_quietly(state):
     assert p.returncode == 0 and p.stderr == ""
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 @pytest.mark.parametrize("mode", [0o750, 0o770, 0o707])
 def test_existing_log_dir_with_group_or_other_bits_is_not_used(state, mode):
     d = state / f"log{mode:o}"

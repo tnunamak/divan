@@ -3,14 +3,14 @@ import sys
 import sqlite3
 import time
 
-from conftest import jq, write
+from conftest import jq, minimal_env, write
 
 
 def test_zero_config_repo(tmp_path):
     repo = tmp_path / "solo"
     write(repo / "a" / "one.md", "---\ntitle: Porter stemming works\n---\nrunning runners\n")
     write(repo / "README.md", "running readme\n")
-    env = {"HOME": str(tmp_path), "DIVAN_CONFIG": str(tmp_path / "none.toml"), "DIVAN_CACHE": str(tmp_path / "c"), "PATH": "/usr/bin:/bin"}
+    env = minimal_env(tmp_path, DIVAN_CONFIG=str(tmp_path / "none.toml"), DIVAN_CACHE=str(tmp_path / "c"))
     r = subprocess.run([sys.executable, "-m", "divan", "find", "run", "--path", str(repo)],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
@@ -105,7 +105,7 @@ def test_concurrent_new_keeps_both_and_consistent_index(world):
 def test_skill_command_prints_the_packaged_skill(tmp_path):
     import subprocess, sys
     from pathlib import Path
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DIVAN_CONFIG": str(tmp_path / "none.toml")}
+    env = minimal_env(tmp_path, DIVAN_CONFIG=str(tmp_path / "none.toml"))
     r = subprocess.run([sys.executable, "-m", "divan", "skill"], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr  # works with no config at all
     assert r.stdout.startswith("---\nname: divan\n")
@@ -146,7 +146,7 @@ def test_new_vars_from_user_config_and_errors(world):
     assert r.returncode == 2 and "{author}" in r.stderr and "--var" in r.stderr
     world.cfg.write_text(world.cfg.read_text() + '\n[vars]\nauthor = "bob"\n')
     r = world.run("new", "--collection", "work", "--title", "Has Author", "--profile", "team")
-    assert r.returncode == 0 and "/bob/" in r.stdout
+    assert r.returncode == 0 and "/bob/" in r.stdout.replace("\\", "/")
     r = world.run("new", "--collection", "work", "--title", "Evil", "--var", "author=../x", "--profile", "team")
     assert r.returncode == 2
     # --dir replaces the pattern; default filename stays {slug}.md when a collection sets none

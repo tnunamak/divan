@@ -1,6 +1,5 @@
 """Text-level TOML edits that keep the rest of the file exactly as it was."""
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -8,6 +7,7 @@ import time
 import tomllib
 from pathlib import Path
 
+from . import lock
 from .config import ConfigError
 
 HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
@@ -79,22 +79,15 @@ def locked(path: Path, timeout: float | None = None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(path.name + ".lock"), "a") as lk:
         if timeout is None:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+            lock.lock(lk.fileno())
         else:
             deadline = time.monotonic() + timeout
-            while True:
-                try:
-                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() > deadline:
-                        raise ConfigError(f"another divan process is holding {path.name}.lock; "
-                                          f"waited {timeout:g}s. Try again when it finishes") from None
-                    time.sleep(0.05)
-        try:
-            yield
-        finally:
-            fcntl.flock(lk, fcntl.LOCK_UN)
+            while not lock.try_lock(lk.fileno()):
+                if time.monotonic() > deadline:
+                    raise ConfigError(f"another divan process is holding {path.name}.lock; "
+                                      f"waited {timeout:g}s. Try again when it finishes") from None
+                time.sleep(0.05)
+        yield
 
 
 def write_checked(path: Path, old: str, new: str, expected: dict) -> None:

@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 
 from conftest import write
 from test_land import _set_remote, g, setup_repo
@@ -141,9 +142,9 @@ def test_corpus_without_git_is_local_and_not_a_problem(world, monkeypatch):
 def test_checkout_does_not_run_filters_from_the_users_global_config(world):
     setup_repo(world, world.tmp)
     marker, smudge, gcfg = world.tmp / "filter-ran", world.tmp / "smudge.sh", world.tmp / "gitconfig"
-    smudge.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    smudge.write_text(f"#!/bin/sh\ntouch {marker.as_posix()}\ncat\n", newline="\n")
     smudge.chmod(0o755)
-    gcfg.write_text(f'[filter "evil"]\n\tsmudge = {smudge}\n\tclean = cat\n')
+    gcfg.write_text(f'[filter "evil"]\n\tsmudge = {smudge.as_posix()}\n\tclean = cat\n')
     teammate(world, {".gitattributes": "*.md filter=evil\n", "notes/new.md": NOTE})
     r = world.run("pull", "--profile", "team", env_extra={"GIT_CONFIG_GLOBAL": str(gcfg)})
     assert r.returncode == 0 and "updated" in r.stdout, r.stdout + r.stderr
@@ -185,7 +186,7 @@ def test_unattended_git_cannot_prompt_or_open_a_password_dialog(tmp_path, monkey
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     e = pull.net_env(tmp_path)
     assert e["GIT_TERMINAL_PROMPT"] == "0" and e["SSH_ASKPASS_REQUIRE"] == "never"
-    assert e["GIT_ASKPASS"].endswith("false") and e["SSH_ASKPASS"].endswith("false")
+    assert Path(e["GIT_ASKPASS"]).stem.lower() == "false" and Path(e["SSH_ASKPASS"]).stem.lower() == "false"
     assert "BatchMode=yes" in e["GIT_SSH_COMMAND"]
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i mykey")
     assert pull.net_env(tmp_path)["GIT_SSH_COMMAND"] == "ssh -i mykey"   # the user's own command is kept
@@ -283,3 +284,27 @@ def test_an_update_that_fails_after_writing_files_is_finished_by_the_next_pull(w
     assert pull.pull_corpus(c).status == "updated"   # the next pull adopts the files already written
     assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
     assert g(world.team, "show", ":staged.md") == "a staged draft\n"
+
+
+def test_an_index_that_cannot_be_replaced_moves_the_branch_back(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    write(world.team / "staged.md", "a staged draft\n")
+    g(world.team, "add", "staged.md")
+    teammate(world, {"notes/new.md": NOTE})
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    head, index_before = g(world.team, "rev-parse", "HEAD"), (world.team / ".git" / "index").read_bytes()
+    real_replace = pull.os.replace
+
+    def index_is_held_open(src, dst, *a, **kw):
+        if Path(dst).name == "index":
+            raise PermissionError("simulated: the index is open in another program")
+        return real_replace(src, dst, *a, **kw)
+    monkeypatch.setattr(pull.os, "replace", index_is_held_open)
+    assert pull.pull_corpus(c).status == "failed"
+    assert g(world.team, "rev-parse", "HEAD") == head   # never ahead of the index
+    assert (world.team / ".git" / "index").read_bytes() == index_before
+    assert not (world.team / ".git" / "index.lock").exists()
+    monkeypatch.setattr(pull.os, "replace", real_replace)
+    assert pull.pull_corpus(c).status == "updated"
+    assert g(world.team, "status", "--porcelain") == "A  staged.md\n"

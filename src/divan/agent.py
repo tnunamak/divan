@@ -7,12 +7,12 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from .config import ConfigError
+from .exe import find
 from .tomledit import locked
 
 SOURCE = "tnunamak/divan"
@@ -94,7 +94,7 @@ class Client:
         self.name, self.binary, self.add, self.remove, self.note = name, binary, add, remove, note
 
     def cmd(self, *args):
-        return [self.binary, *args]
+        return [find(self.binary) or self.binary, *args]
 
     def installed(self) -> bool | None:
         """True/False from the agent's own listing; None when it cannot be read."""
@@ -144,7 +144,7 @@ def plan(remove: bool, only: list[str] | None) -> list[dict]:
     out = []
     for n in names:
         c = CLIENTS[n]
-        detected = shutil.which(c.binary) is not None
+        detected = find(c.binary) is not None
         inst = c.installed() if detected else None
         steps = remove_steps(c, inst, owned) if remove else c.add
         if not detected:
@@ -250,7 +250,12 @@ def setup(status: bool, as_json: bool, client: list[str] | None, yes: bool, remo
         if not sys.stdin.isatty():
             print("Not a terminal: re-run with -y to go ahead.", file=sys.stderr)
             return 1
-        if input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+        try:
+            reply = input("Go ahead? [y/N] ")
+        except EOFError:
+            print("Not a terminal: re-run with -y to go ahead.", file=sys.stderr)
+            return 1
+        if reply.strip().lower() not in ("y", "yes"):
             print("Nothing changed.")
             return 1
     # One exclusive lock for the whole run, from reading the ledger through every agent CLI call to

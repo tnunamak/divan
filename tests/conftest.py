@@ -11,7 +11,20 @@ CANARY = "zxqcanary-private-title"
 
 def write(p: Path, text: str):
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
+    p.write_text(text, encoding="utf-8", newline="\n")
+
+
+def minimal_env(home: Path, **extra: str) -> dict[str, str]:
+    """A stripped subprocess environment that still runs Python and git on Windows."""
+    if os.name == "nt":
+        env = {k: v for k, v in os.environ.items()
+               if k.upper() in {"SYSTEMROOT", "COMSPEC", "WINDIR", "PATHEXT", "TEMP", "TMP", "PATH"}}
+        env["HOME"] = str(home)
+        env["USERPROFILE"] = str(home)
+    else:
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+    env.update(extra)
+    return env
 
 
 @pytest.fixture(autouse=True)
@@ -47,9 +60,9 @@ private-ip = "error"
 ''')
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'''[corpora.private]
-path = "{priv}"
+path = {json.dumps(str(priv))}
 [corpora.team]
-path = "{team}"
+path = {json.dumps(str(team))}
 [profiles.default]
 corpora = ["private", "team"]
 write = "private"

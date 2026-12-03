@@ -25,7 +25,7 @@ def _red(s: str) -> str:
     return s[:4] + "..." if len(s) > 8 else "..."
 
 
-LOCAL_PATH = re.compile(r"(?<![\w/.:~-])(?:/home/[\w.-]+|/Users/[\w.-]+|~/[\w.-]*)")
+LOCAL_PATH = re.compile(r"(?<![\w/.:~-])(?:/home/[\w.-]+|/Users/[\w.-]+|~/[\w.-]*|[A-Za-z]:[/\\]Users[/\\][\w.-]+)")
 IPV4 = re.compile(r"(?<![\w.])((?:\d{1,3})\.(?:\d{1,3})\.(?:\d{1,3})\.(?:\d{1,3}))(?![\w.]*\d)")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?![\w-])")
 SAFE_EMAIL = ["*@example.com", "*@*.example.com", "*@example.org", "*@*.example.org",

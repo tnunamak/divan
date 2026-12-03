@@ -12,7 +12,6 @@ Git's own fast-forward still checks the working tree, so a file that changes dur
 `maybe_start()` runs a pull in a detached background process at most once per PULL_EVERY,
 so the hook and `divan find` never wait on the network.
 """
-import fcntl
 import hashlib
 import json
 import os
@@ -23,13 +22,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import privdir
+from . import lock, privdir
 from .config import ConfigError, Context, Corpus
 from .join import checkout_env
-from .land import GIT, destination_branch, entry_at, git, hash_blob, head_branch, matches_configured, push_remote
+from .exe import find
+from .land import destination_branch, entry_at, git, git_cmd, hash_blob, head_branch, matches_configured, push_remote
 
 PULL_EVERY = 3600          # seconds between automatic pulls
 FETCH_TIMEOUT = 60         # seconds for one fetch or ls-remote (git has no https connect timeout)
+# The background pull must outlive the hook that starts it, so it leaves its parent's session or console.
+DETACHED = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+             | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
 
 
@@ -53,7 +56,7 @@ def net_env(top: Path) -> dict:
     """No prompts and no password dialogs: a pull runs unattended, often with no terminal. Stored
     credentials (credential helpers, an ssh agent, unencrypted keys) still work. GIT_TERMINAL_PROMPT
     alone does not stop git from calling an askpass program, which can open a dialog."""
-    false = shutil.which("false") or "/bin/false"
+    false = find("false") or "/bin/false"
     e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_ASKPASS=false,
              SSH_ASKPASS=false, SSH_ASKPASS_REQUIRE="never")
     has_ssh_cmd = git(top, "config", "--get", "core.sshCommand", check=False).stdout.strip()
@@ -64,7 +67,7 @@ def net_env(top: Path) -> dict:
 
 def _net(top: Path, *args) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run([*GIT, "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+        return subprocess.run([*git_cmd(), "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
                                "-C", str(top), *args], capture_output=True, text=True, errors="replace",
                               stdin=subprocess.DEVNULL, env=net_env(top), timeout=FETCH_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -124,9 +127,9 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
     of having its staging overwritten. All work happens on a private copy of the index; the real
     index is replaced only at the end, by renaming the lock file over it, as git commits an index.
     Until then nothing you staged is touched; if anything fails, the copy is thrown away."""
-    lock, copy = gitdir / "index.lock", gitdir / f"divan-pull-index-{os.getpid()}"
+    index_lock, copy = gitdir / "index.lock", gitdir / f"divan-pull-index-{os.getpid()}"
     try:
-        lfd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        lfd = os.open(index_lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
     except FileExistsError:
         return res("skipped", "git is busy in this clone (index.lock exists); it will be retried")
     committed = False
@@ -164,13 +167,22 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
         os.fsync(lfd)
         if os.fstat(lfd).st_size != len(data):
             raise ConfigError("could not write the new index; nothing was changed")
+        os.close(lfd)   # Windows cannot rename a file that is still open
+        lfd = None
         git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
-        os.rename(lock, real)
+        try:
+            os.replace(index_lock, real)   # on Windows, fails while another program holds the index open
+        except OSError:
+            # Never leave the branch ahead of the index: a commit would then undo the pull. Moved
+            # back, the branch is where a failed update-ref leaves it, and the next pull adopts the files.
+            git(top, "update-ref", "-m", "divan pull: undo", f"refs/heads/{branch}", head, tip, check=False)
+            raise
         committed = True
     finally:
-        os.close(lfd)
+        if lfd is not None:
+            os.close(lfd)
         if not committed:
-            lock.unlink(missing_ok=True)
+            index_lock.unlink(missing_ok=True)
         copy.unlink(missing_ok=True)
     n = git(top, "rev-list", "--count", f"{head}..{tip}").stdout.strip()
     return res("updated", f"pulled {n} commit{'s' if n != '1' else ''}")
@@ -197,9 +209,10 @@ def pull_corpus(c: Corpus) -> Result:
         return _recorded(c, res("failed", f"cannot open the pull lock: {e}"))
     try:
         try:
-            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return res("busy", "another pull is running")
+            if not lock.try_lock(lockf.fileno()):
+                return res("busy", "another pull is running")
+        except OSError as e:
+            return _recorded(c, res("failed", f"cannot lock the pull lock: {e}"))
         try:
             r = _pull_locked(c, top, gitdir, res)
         except (ConfigError, subprocess.SubprocessError, OSError) as e:
@@ -266,17 +279,16 @@ def record(c: Corpus, r: Result, now: float | None = None) -> None:
         with os.fdopen(privdir.create_file(fd, tmp, excl=False), "w") as f:
             f.truncate(0)
             json.dump(data, f)
-        os.replace(tmp, _key(c), src_dir_fd=fd, dst_dir_fd=fd)
+        privdir.replace(fd, tmp, _key(c))
     except OSError:
         pass
     finally:
-        os.close(fd)
+        privdir.close_dir(fd)
 
 
-def _read_fd(fd: int, name: str) -> dict | None:
+def _read_fd(fd: int | Path, name: str) -> dict | None:
     try:
-        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-        with os.fdopen(f) as fh:
+        with os.fdopen(privdir.open_file(fd, name)) as fh:
             d = json.loads(fh.read(65536))
         return d if isinstance(d, dict) and isinstance(d.get("message", ""), str) else None
     except (OSError, ValueError):
@@ -291,7 +303,7 @@ def last(c: Corpus) -> dict | None:
         d = _read_fd(fd, _key(c))
         return d if d and d.get("root") == str(c.root) else None
     finally:
-        os.close(fd)
+        privdir.close_dir(fd)
 
 
 def problems(ctx: Context) -> list[str]:
@@ -325,20 +337,21 @@ def maybe_start(ctx: Context, enabled: bool, now: float | None = None) -> bool:
     try:
         # The stamp's lock makes check-spawn-stamp one step: a second hook starting now sees it held.
         stamp = privdir.create_file(fd, "last-start", excl=False)
-        fcntl.flock(stamp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not lock.try_lock(stamp):
+            return False
         st = os.fstat(stamp)
         if st.st_size and now - st.st_mtime < PULL_EVERY:   # an empty stamp was never confirmed
             return False
         args = [sys.executable, "-m", "divan", "pull", "--quiet", "--profile", ctx.profile]
         subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, close_fds=True)
+                         close_fds=True, **DETACHED)
         os.ftruncate(stamp, 0)
         os.write(stamp, b"started\n")   # only after a successful spawn
-        os.utime(stamp, (now, now))
+        privdir.utime(fd, "last-start", now)
         return True
     except OSError:
         return False
     finally:
         if stamp is not None:
             os.close(stamp)
-        os.close(fd)
+        privdir.close_dir(fd)

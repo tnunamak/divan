@@ -62,6 +62,8 @@ def new_entry(ctx: Context, corpus: Corpus, title: str, collection: str | None, 
         raise ConfigError(f"filename {fname!r} must be a plain file name")
     dest = folder / fname
     contain(corpus.root, dest.parent, "output folder")
+    if dest.is_symlink():
+        raise ConfigError(f"refusing to write through symlink: {dest}")
     folder.mkdir(parents=True, exist_ok=True)
     contain(corpus.root, folder, "output folder")
     try:

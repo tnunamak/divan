@@ -5,6 +5,16 @@ All notable changes to divan are recorded here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Native Windows support across all `divan` commands (file locking via `msvcrt`, automatic background pulls, Windows-safe private hook directories and watchdog timer, PowerShell installer `install.ps1`, Windows user-path leak detection in `divan check`, and `windows-latest` in CI).
+
+### Fixed
+
+- divan runs the `git` found through the absolute entries of `PATH`, never one in the current folder. On Windows a `git.exe` inside a cloned corpus would otherwise have run when you worked there.
+- `divan land` now uses POSIX forward slashes and `100644` file modes when building commits on Windows, and `divan new` refuses to write through a dangling symlink on Windows.
+- `divan agent setup` resolves agent binaries via `shutil.which` so Windows `.cmd`/`.bat` shims execute cleanly, and handles non-interactive `NUL` stdin cleanly on Windows.
+
 ## 0.2.3 - 2026-12-02
 
 ### Added

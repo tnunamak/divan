@@ -20,6 +20,13 @@ sh install.sh --agents
 
 The one-line pipe works too (`curl -fsSL https://raw.githubusercontent.com/tnunamak/divan/main/install.sh | sh`). The script is written so a download cut short fails to parse and runs nothing, but downloading first lets you read it and know the whole file arrived.
 
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/tnunamak/divan/main/install.ps1 -OutFile install.ps1; .\install.ps1
+.\install.ps1 -Agents
+```
+
 Homebrew:
 
 ```

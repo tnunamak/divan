@@ -51,7 +51,7 @@ def test_wheel_ships_the_skill_and_only_the_package(tmp_path):
     assert all(n.startswith(("divan/", "divan_cli-")) for n in names), names
     for mod in ("cli", "hooks", "agent", "settings", "join", "tomledit"):
         assert f"divan/{mod}.py" in names
-    skill = zipfile.ZipFile(wheel).read("divan/SKILL.md").decode()
+    skill = zipfile.ZipFile(wheel).read("divan/SKILL.md").decode().replace("\r\n", "\n")
     assert skill == (ROOT / "skills/divan/SKILL.md").read_text()
 
 
@@ -100,6 +100,7 @@ if [ "$1 $2 $3" = "tool dir --bin" ]; then echo "{bin_}"; fi
         (tmp_path / "log").read_text().splitlines()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="install.sh is POSIX-only")
 def test_installer_installs_then_upgrades(tmp_path):
     r, log = run_installer(tmp_path)
     assert r.returncode == 0, r.stderr
@@ -109,6 +110,7 @@ def test_installer_installs_then_upgrades(tmp_path):
     assert "uv tool upgrade divan-cli" in log and "uv tool install divan-cli" not in log
 
 
+@pytest.mark.skipif(os.name == "nt", reason="install.sh is POSIX-only")
 def test_installer_agents_flag_and_dry_run_and_bad_flag(tmp_path):
     r, log = run_installer(tmp_path, "--agents")
     assert "divan agent setup -y" in log
@@ -212,6 +214,7 @@ def _fake_bin(tmp_path, curl_body=""):
     return bin_, log
 
 
+@pytest.mark.skipif(os.name == "nt", reason="install.sh is POSIX-only")
 def test_truncated_installer_runs_nothing(tmp_path):
     text = (ROOT / "install.sh").read_text()
     cuts = sorted({int(len(text) * f / 40) for f in range(1, 40)} | set(range(max(1, len(text) - 200), len(text))))
@@ -228,6 +231,7 @@ def test_truncated_installer_runs_nothing(tmp_path):
         assert log.read_text() == "", f"cut at {n} ran something: {log.read_text()}"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="install.sh is POSIX-only")
 def test_installer_stops_when_the_uv_download_fails(tmp_path):
     bin_ = tmp_path / "nb"
     bin_.mkdir()
@@ -256,7 +260,7 @@ def test_cli_reports_its_version():
     assert r.returncode == 0 and r.stdout.strip() == f"divan {__version__}"
 
 
-@pytest.mark.skipif(not shutil.which("uv"), reason="uv not installed")
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("uv"), reason="smoke.sh requires POSIX sh and uv")
 def test_smoke_script_passes_on_a_real_build_and_catches_a_wrong_version(tmp_path):
     from divan import __version__
     out = tmp_path / "dist"
@@ -267,3 +271,14 @@ def test_smoke_script_passes_on_a_real_build_and_catches_a_wrong_version(tmp_pat
     assert "smoke(wheel): ok" in ok.stdout and "smoke(sdist): ok" in ok.stdout
     bad = subprocess.run(["sh", str(ROOT / "packaging" / "smoke.sh"), str(out), "9.9.9"], capture_output=True, text=True)
     assert bad.returncode != 0 and "expected 'divan 9.9.9'" in bad.stderr
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"), reason="Windows PowerShell installer test")
+def test_windows_installer_dry_run_and_help():
+    ps = str(ROOT / "install.ps1")
+    h = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-Help"],
+                       capture_output=True, text=True)
+    assert h.returncode == 0 and "Usage: install.ps1" in h.stdout
+    d = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps, "-DryRun", "-Agents"],
+                       capture_output=True, text=True)
+    assert d.returncode == 0 and "uv tool install divan-cli" in d.stdout and "agent setup -y" in d.stdout
