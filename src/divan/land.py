@@ -1,7 +1,6 @@
 """divan land: build one commit with exactly the named files on the fetched destination tip, push only that commit, retry on a race."""
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -10,16 +9,17 @@ from pathlib import Path
 
 from .check import check_corpus
 from .config import ConfigError, Context, Corpus
+from .exe import git_exe
 from .safe import contain, is_inside
 
 
-def _git_cmd() -> list[str]:
-    # Every git process land starts runs with repo hooks off (no pre-push, no reference-transaction ...).
-    return [shutil.which("git") or "git", "-c", "core.hooksPath=/dev/null"]
+def git_cmd() -> list[str]:
+    # Every git process divan starts for a corpus runs with repo hooks off (no pre-push, no reference-transaction ...).
+    return [git_exe(), "-c", "core.hooksPath=/dev/null"]
 
 
 def git(repo: Path, *args, check=True, env=None, input=None) -> subprocess.CompletedProcess:
-    r = subprocess.run([*_git_cmd(), "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
+    r = subprocess.run([*git_cmd(), "--literal-pathspecs", "-C", str(repo), *args], capture_output=True,
                        env=env, input=input)
     r.stdout, r.stderr = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
     if check and r.returncode != 0:
@@ -53,7 +53,7 @@ def build_commit(top: Path, parent: str | None, blobs: dict[str, tuple[bytes, st
         if parent:
             git(top, "read-tree", parent, env=env)
         for rel, (data, mode) in blobs.items():
-            sha = subprocess.run([*_git_cmd(), "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
+            sha = subprocess.run([*git_cmd(), "-C", str(top), "hash-object", "-w", "--stdin"], input=data,
                                  capture_output=True, check=True).stdout.decode().strip()
             git(top, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{rel}", env=env)
         tree = git(top, "write-tree", env=env).stdout.strip()
@@ -113,7 +113,7 @@ def fetch_tip(top: Path, remote: str, branch: str) -> str:
 
 
 def hash_blob(top: Path, data: bytes) -> str:
-    return subprocess.run([*_git_cmd(), "-C", str(top), "hash-object", "--stdin"], input=data,
+    return subprocess.run([*git_cmd(), "-C", str(top), "hash-object", "--stdin"], input=data,
                           capture_output=True, check=True).stdout.decode().strip()
 
 

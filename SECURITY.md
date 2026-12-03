@@ -35,6 +35,13 @@ changes you could make yourself. The state and log folders are trusted as your e
 them (`XDG_STATE_HOME`, `DIVAN_HOOK_LOG`); divan pins only the final folder and what is inside it,
 not the folders above it.
 
+## Windows
+
+On Windows divan runs the same commands, but its private-folder checks do not run: there is no owner
+or mode check on the hook state and log folders, and no refusal of a folder others can write to. divan
+relies on the default ACLs of your user-profile folder. Symlinks are still refused, and git is found
+only through the absolute entries of `PATH`, never the current folder, on every platform.
+
 ## What divan does and does not protect against
 
 - A profile decides which repos divan opens and which index files it uses. It

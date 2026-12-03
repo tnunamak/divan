@@ -68,6 +68,60 @@ def create_file(handle: int | Path, name: str, excl: bool, mode: int = 0o600) ->
     return os.open(name, flags, mode, dir_fd=handle)
 
 
+def open_file(handle: int | Path, name: str) -> int:
+    """Open `name` inside the folder for reading; returns the file descriptor."""
+    if isinstance(handle, Path):
+        return os.open(handle / name, os.O_RDONLY)
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=handle)
+
+
+def replace(handle: int | Path, src: str, dst: str) -> None:
+    """Rename `src` over `dst`, both inside the folder."""
+    if isinstance(handle, Path):
+        os.replace(handle / src, handle / dst)
+    else:
+        os.replace(src, dst, src_dir_fd=handle, dst_dir_fd=handle)
+
+
+def utime(handle: int | Path, name: str, when: float) -> None:
+    """Set the modification and access time of `name` (a descriptor works on POSIX only)."""
+    if isinstance(handle, Path):
+        os.utime(handle / name, (when, when))
+    else:
+        os.utime(name, (when, when), dir_fd=handle, follow_symlinks=False)
+
+
+def audit(path: Path, fix: bool) -> str | None:
+    """Why the hooks cannot use `path`, or None if it is missing or usable: "unreadable" (a link,
+    or not a folder), "foreign" (another user owns it), "open" (others can write to it). With
+    `fix`, a folder you own that others can write to is made 0700 and "fixed" is returned.
+    Windows has no owner or mode check here; it relies on the user-profile folder's ACLs."""
+    if not POSIX:
+        if not path.exists() and not path.is_symlink():
+            return None
+        return "unreadable" if path.is_symlink() or not path.is_dir() else None
+    try:
+        fd = os.open(path, DIR_FLAGS)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid():
+            return "foreign"
+        if not st.st_mode & 0o022:
+            return None
+        if not fix:
+            return "open"
+        os.fchmod(fd, 0o700)
+        return "fixed"
+    except OSError:
+        return "unreadable"
+    finally:
+        os.close(fd)
+
+
 def exists(handle: int | Path, name: str) -> bool:
     try:
         if isinstance(handle, Path):

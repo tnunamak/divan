@@ -7,12 +7,7 @@ import time
 import tomllib
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
-    import msvcrt
-
+from . import lock
 from .config import ConfigError
 
 HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
@@ -82,46 +77,17 @@ def locked(path: Path, timeout: float | None = None):
     A symlinked config (e.g. managed by stow) is locked and edited at its target."""
     path = resolve_config(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(path.name + ".lock"), "a+b") as lk:
-        if fcntl is not None:
-            if timeout is None:
-                fcntl.flock(lk, fcntl.LOCK_EX)
-            else:
-                deadline = time.monotonic() + timeout
-                while True:
-                    try:
-                        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() > deadline:
-                            raise ConfigError(f"another divan process is holding {path.name}.lock; "
-                                              f"waited {timeout:g}s. Try again when it finishes") from None
-                        time.sleep(0.05)
-            try:
-                yield
-            finally:
-                fcntl.flock(lk, fcntl.LOCK_UN)
+    with open(path.with_name(path.name + ".lock"), "a") as lk:
+        if timeout is None:
+            lock.lock(lk.fileno())
         else:
-            lk.seek(0)
-            if lk.tell() == 0:
-                lk.write(b"\0")
-                lk.flush()
-            deadline = None if timeout is None else time.monotonic() + timeout
-            while True:
-                lk.seek(0)
-                try:
-                    msvcrt.locking(lk.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    if deadline is not None and time.monotonic() > deadline:
-                        raise ConfigError(f"another divan process is holding {path.name}.lock; "
-                                          f"waited {timeout:g}s. Try again when it finishes") from None
-                    time.sleep(0.05)
-            try:
-                yield
-            finally:
-                lk.seek(0)
-                msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1)
+            deadline = time.monotonic() + timeout
+            while not lock.try_lock(lk.fileno()):
+                if time.monotonic() > deadline:
+                    raise ConfigError(f"another divan process is holding {path.name}.lock; "
+                                      f"waited {timeout:g}s. Try again when it finishes") from None
+                time.sleep(0.05)
+        yield
 
 
 def write_checked(path: Path, old: str, new: str, expected: dict) -> None:

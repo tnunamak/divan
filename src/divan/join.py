@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 from .config import DEFAULT_CONFIG, ConfigError
+from .exe import git_exe
 from .tomledit import q as _q, set_key, table_span as _table_span, write_checked, locked
 
 DEFAULT_HOME = "~/divan"
@@ -124,7 +125,7 @@ def _register_locked(cfg: Path, name: str, path: Path, remote: str, author: str 
 
 
 def _git(*args, cwd=None, env=None):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
+    return subprocess.run([git_exe(), *args], cwd=cwd, capture_output=True, text=True, env=env)
 
 
 _SCP = re.compile(r"^[\w.-]+@[\w][\w.-]*:(?!:)")
