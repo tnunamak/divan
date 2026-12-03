@@ -36,10 +36,11 @@ class Doc:
     extra: dict = field(default_factory=dict)
 
 
-def _lenient(raw: str) -> dict:
+def _lenient(raw: str, sep: str = ":") -> dict:
+    """Top-level `key: value` lines (or `key = value` for TOML) of frontmatter that does not parse."""
     fm = {}
     for line in raw.splitlines():
-        m = re.match(r"([A-Za-z_][\w-]*):\s*(.*)$", line)
+        m = re.match(rf"([A-Za-z_][\w-]*){sep}\s*(.*)$", line)
         if m:
             fm[m.group(1)] = m.group(2).strip().strip("\"'")
     return fm
@@ -82,7 +83,7 @@ def parse(text: str, name: str) -> Doc:
             fm = _norm(data)
         except Exception as e:
             err = f"frontmatter does not parse: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
-            fm = {}
+            fm = _lenient(mt.group(1), r"\s*=")
     title = str(fm.get("title") or "").strip()
     if not title:
         h = re.search(r"^#\s+(.+)$", body, re.M)

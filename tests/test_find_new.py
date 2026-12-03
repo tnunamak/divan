@@ -175,3 +175,10 @@ def test_toml_frontmatter_and_superseded_hiding(world):
     assert "DEC-01.md" not in r.stdout
     r_all = world.run("find", "zxqbilling", "--profile", "team", "--all")
     assert "DEC-01.md" in r_all.stdout and "DEC-02.md" in r_all.stdout
+
+
+def test_broken_toml_frontmatter_still_hides_superseded(world):
+    write(world.team / "decisions" / "DEC-03.md",
+          '+++\ntitle = "Broken old choice"\nstatus = "superseded"\nbad = [\n+++\n\nOld zxqbroken plan.\n')
+    assert "DEC-03.md" not in world.run("find", "zxqbroken", "--profile", "team").stdout
+    assert "Broken old choice" in world.run("find", "zxqbroken", "--profile", "team", "--all").stdout
