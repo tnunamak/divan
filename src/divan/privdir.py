@@ -62,7 +62,7 @@ def close_dir(handle: int | Path) -> None:
 def create_file(handle: int | Path, name: str, excl: bool, mode: int = 0o600) -> int:
     """Create (or, without excl, open) `name` inside the folder; returns the file descriptor."""
     if isinstance(handle, Path):
-        flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if excl else 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_BINARY | (os.O_EXCL if excl else 0)
         return os.open(handle / name, flags, mode)
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | (os.O_EXCL if excl else 0)
     return os.open(name, flags, mode, dir_fd=handle)
@@ -71,7 +71,7 @@ def create_file(handle: int | Path, name: str, excl: bool, mode: int = 0o600) ->
 def open_file(handle: int | Path, name: str) -> int:
     """Open `name` inside the folder for reading; returns the file descriptor."""
     if isinstance(handle, Path):
-        return os.open(handle / name, os.O_RDONLY)
+        return os.open(handle / name, os.O_RDONLY | os.O_BINARY)
     return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=handle)
 
 

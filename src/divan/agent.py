@@ -7,12 +7,12 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from .config import ConfigError
+from .exe import find
 from .tomledit import locked
 
 SOURCE = "tnunamak/divan"
@@ -94,7 +94,7 @@ class Client:
         self.name, self.binary, self.add, self.remove, self.note = name, binary, add, remove, note
 
     def cmd(self, *args):
-        return [shutil.which(self.binary) or self.binary, *args]
+        return [find(self.binary) or self.binary, *args]
 
     def installed(self) -> bool | None:
         """True/False from the agent's own listing; None when it cannot be read."""
@@ -144,7 +144,7 @@ def plan(remove: bool, only: list[str] | None) -> list[dict]:
     out = []
     for n in names:
         c = CLIENTS[n]
-        detected = shutil.which(c.binary) is not None
+        detected = find(c.binary) is not None
         inst = c.installed() if detected else None
         steps = remove_steps(c, inst, owned) if remove else c.add
         if not detected:
