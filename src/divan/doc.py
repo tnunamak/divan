@@ -36,14 +36,26 @@ class Doc:
     extra: dict = field(default_factory=dict)
 
 
-def _lenient(raw: str, sep: str = ":") -> dict:
-    """Top-level `key: value` lines (or `key = value` for TOML) of frontmatter that does not parse."""
+def _lenient(raw: str) -> dict:
     fm = {}
     for line in raw.splitlines():
-        m = re.match(rf"([A-Za-z_][\w-]*){sep}\s*(.*)$", line)
+        m = re.match(r"([A-Za-z_][\w-]*):\s*(.*)$", line)
         if m:
             fm[m.group(1)] = m.group(2).strip().strip("\"'")
     return fm
+
+
+def _lenient_toml(raw: str) -> dict:
+    """The top-level assignments that parse on their own, from TOML frontmatter that does not."""
+    fm = {}
+    for line in raw.splitlines():
+        if line.lstrip().startswith("["):   # a table: keys after it are not top-level
+            break
+        try:
+            fm.update(tomllib.loads(line))
+        except tomllib.TOMLDecodeError:
+            pass
+    return _norm(fm)
 
 
 def _norm(v):
@@ -83,7 +95,7 @@ def parse(text: str, name: str) -> Doc:
             fm = _norm(data)
         except Exception as e:
             err = f"frontmatter does not parse: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
-            fm = _lenient(mt.group(1), r"\s*=")
+            fm = _lenient_toml(mt.group(1))
     title = str(fm.get("title") or "").strip()
     if not title:
         h = re.search(r"^#\s+(.+)$", body, re.M)

@@ -182,3 +182,7 @@ def test_broken_toml_frontmatter_still_hides_superseded(world):
           '+++\ntitle = "Broken old choice"\nstatus = "superseded"\nbad = [\n+++\n\nOld zxqbroken plan.\n')
     assert "DEC-03.md" not in world.run("find", "zxqbroken", "--profile", "team").stdout
     assert "Broken old choice" in world.run("find", "zxqbroken", "--profile", "team", "--all").stdout
+    write(world.team / "decisions" / "DEC-04.md",
+          '+++\ntitle = "Live choice"\nstatus = "accepted" # still current\nbad = [\n'
+          '[example]\nstatus = "deprecated"\n+++\n\nLive zxqbroken plan.\n')
+    assert "Live choice" in world.run("find", "zxqbroken", "--profile", "team").stdout
