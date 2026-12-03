@@ -222,8 +222,33 @@ def _check_cache(cache: Path, corpora: dict) -> None:
                               "set DIVAN_CACHE to a folder outside every corpus")
 
 
+def _match_profile(profiles: dict, cwd: Path | None, base: Path) -> str | None:
+    """The profile whose `roots` glob matches cwd or a folder above it; the longest pattern wins.
+    Two profiles tied for the longest match is a config error, not a guess."""
+    try:
+        cur = (cwd or Path.cwd()).resolve()
+    except OSError:  # the working folder was deleted
+        return None
+    fold = str.lower if os.name == "nt" else str
+    folders = [fold(d.as_posix()) for d in (cur, *cur.parents)]
+    hits: dict[str, int] = {}
+    for name, prof in profiles.items():
+        for raw in _list(prof.get("roots"), f"[profiles.{name}] roots"):
+            pat = fold(Path(os.path.abspath(_expand(raw, base))).as_posix())  # absolute, no `..`, root kept
+            if any(glob_re(pat).match(d) for d in folders):
+                hits[name] = max(hits.get(name, 0), len(pat))
+    if not hits:
+        return None
+    best = max(hits.values())
+    tied = sorted(n for n, n_len in hits.items() if n_len == best)
+    if len(tied) > 1:
+        raise ConfigError(f"profiles {', '.join(tied)} all match {cur} through `roots`; "
+                          "make one pattern more specific or pass --profile")
+    return tied[0]
+
+
 def load_context(profile: str | None = None, path: str | None = None,
-                 config: str | None = None, env=os.environ) -> Context:
+                 config: str | None = None, env=os.environ, cwd: Path | None = None) -> Context:
     if path and (profile or env.get("DIVAN_PROFILE")):
         raise ConfigError("--path cannot be combined with --profile or DIVAN_PROFILE")
     cache = Path(os.path.expanduser(env.get("DIVAN_CACHE", DEFAULT_CACHE)))
@@ -251,8 +276,10 @@ def load_context(profile: str | None = None, path: str | None = None,
         raise ConfigError(
             f"no corpora configured (looked for {cfg_path}); "
             "pass --path DIR to work on one repo directly")
-    pname = profile or env.get("DIVAN_PROFILE") or "default"
     profiles = data.get("profiles", {})
+    pname = profile or env.get("DIVAN_PROFILE")
+    if not pname:
+        pname = _match_profile(profiles, cwd, cfg_path.parent) or "default"
     if pname not in profiles:
         if pname != "default":
             raise ConfigError(f"profile '{pname}' not found in {cfg_path}")
@@ -260,6 +287,7 @@ def load_context(profile: str | None = None, path: str | None = None,
                 "write": next(iter(data["corpora"])) if len(data["corpora"]) == 1 else None}
     else:
         prof = profiles[pname]
+        _list(prof.get("roots"), f"[profiles.{pname}] roots")
     names = prof.get("corpora", [])
     unknown = [n for n in names if n not in data["corpora"]]
     if unknown:

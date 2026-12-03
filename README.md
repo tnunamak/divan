@@ -115,7 +115,7 @@ To see exactly what an agent sends the hooks, set `DIVAN_HOOK_LOG=<dir>`: each c
 
 ## Config
 
-`~/.config/divan/config.toml` (override the path with `DIVAN_CONFIG`) names corpora and groups them into profiles. Pick a profile with `--profile`, then `DIVAN_PROFILE`, then `default`.
+`~/.config/divan/config.toml` (override the path with `DIVAN_CONFIG`) names corpora and groups them into profiles. Pick a profile with `--profile`, then `DIVAN_PROFILE`, then the profile whose `roots` match the current folder or a folder above it, then `default`.
 
 ```toml
 [corpora.notes]
@@ -133,12 +133,13 @@ write = "notes"
 [profiles.team]               # a team task: opens only the team corpus and its index
 corpora = ["team"]
 write = "team"
+roots = ["~/work/*"]          # optional; picked when divan runs in or under a matching folder
 
 [check]
 denylist_file = "~/.config/divan/denylist.txt"   # one literal or regex per line; stays local
 ```
 
-A profile opens only its own corpora's paths and index files (`~/.cache/divan/<corpus>.sqlite`, override the directory with `DIVAN_CACHE`). Labels are not the privacy boundary; the repo and the profile are.
+`roots` globs use the same rules as `exclude` (`*` stays inside one folder name); when several profiles match, the longest pattern wins, and a tie is an error. A relative root is read from the config file's folder. A profile opens only its own corpora's paths and index files (`~/.cache/divan/<corpus>.sqlite`, override the directory with `DIVAN_CACHE`). Labels are not the privacy boundary; the repo and the profile are.
 
 ### Per-corpus `divan.toml` (optional)
 
@@ -187,7 +188,7 @@ Undeclared files belong to no collection and stay searchable. Indexing skips onl
 - `divan skill` prints the agent skill (SKILL.md) for installing into an agent harness.
 - `divan corpora` the active profile, corpora, collections, index freshness and the last pull's result.
 
-Frontmatter is parsed as YAML with 1.2-style booleans (`no` stays a string).
+Frontmatter is YAML between `---` lines, parsed with 1.2-style booleans (`no` stays a string), or TOML between `+++` lines. An entry whose `status` is `superseded`, `deprecated` or `repealed`, or that has a `superseded_by`, is left out of `find` unless you pass `--all` or `--collection`.
 
 ## CI
 

@@ -42,3 +42,4 @@ def test_changing_exclude_reindexes(world):
     toml = (world.team / "divan.toml").read_text()
     write(world.team / "divan.toml", toml.replace("shared = true", 'shared = true\nexclude = "INDEX.md"', 1))
     assert "INDEX.md" not in paths(world)
+

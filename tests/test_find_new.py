@@ -162,3 +162,27 @@ def test_find_matches_frontmatter_summary(world):
     r = world.run("find", "--profile", "team", "zanzibar")
     assert r.returncode == 0, r.stderr
     assert "s.md" in r.stdout
+
+
+def test_toml_frontmatter_and_superseded_hiding(world):
+    write(world.team / "decisions" / "DEC-01.md",
+          '+++\nid = "DEC-01"\ntitle = "Old billing choice"\nstatus = "superseded"\nsuperseded_by = ["DEC-02"]\narea = "billing"\n+++\n\nOld zxqbilling plan.\n')
+    write(world.team / "decisions" / "DEC-02.md",
+          '+++\nid = "DEC-02"\ntitle = "Current billing choice"\nstatus = "accepted"\narea = "billing"\n+++\n\nCurrent zxqbilling plan.\n')
+    r = world.run("find", "zxqbilling", "--profile", "team")
+    assert r.returncode == 0, r.stderr
+    assert "DEC-02.md" in r.stdout and "Current billing choice" in r.stdout
+    assert "DEC-01.md" not in r.stdout
+    r_all = world.run("find", "zxqbilling", "--profile", "team", "--all")
+    assert "DEC-01.md" in r_all.stdout and "DEC-02.md" in r_all.stdout
+
+
+def test_broken_toml_frontmatter_still_hides_superseded(world):
+    write(world.team / "decisions" / "DEC-03.md",
+          '+++\ntitle = "Broken old choice"\nstatus = "superseded"\nbad = [\n+++\n\nOld zxqbroken plan.\n')
+    assert "DEC-03.md" not in world.run("find", "zxqbroken", "--profile", "team").stdout
+    assert "Broken old choice" in world.run("find", "zxqbroken", "--profile", "team", "--all").stdout
+    write(world.team / "decisions" / "DEC-04.md",
+          '+++\ntitle = "Live choice"\nstatus = "accepted" # still current\nbad = [\n'
+          '[example]\nstatus = "deprecated"\n+++\n\nLive zxqbroken plan.\n')
+    assert "Live choice" in world.run("find", "zxqbroken", "--profile", "team").stdout
