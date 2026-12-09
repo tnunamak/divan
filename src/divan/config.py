@@ -228,7 +228,9 @@ def _matches_resolved_root(path: Path, folders: list[str]) -> bool:
     tail = next((i for i, part in enumerate(parts) if "*" in part or "?" in part), len(parts))
     try:
         prefix = Path(*parts[:tail]).resolve().as_posix()
-    except (OSError, RuntimeError):  # inaccessible path or symlink loop
+    except (OSError, RuntimeError, ValueError):
+        # Inaccessible path, symlink loop, or a NUL in the configured root:
+        # none of these can be the folder divan is running in, so no match.
         return False
     suffix = "/".join(parts[tail:])
     if os.name == "nt":
