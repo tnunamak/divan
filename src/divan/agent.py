@@ -93,14 +93,18 @@ class Client:
     def __init__(self, name, binary, add, remove, note=""):
         self.name, self.binary, self.add, self.remove, self.note = name, binary, add, remove, note
 
-    def cmd(self, *args):
-        return [find(self.binary) or self.binary, *args]
+    def cmd(self, *args: str) -> list[str] | None:
+        binary = find(self.binary)
+        return [binary, *args] if binary is not None else None
 
     def installed(self) -> bool | None:
         """True/False from the agent's own listing; None when it cannot be read."""
         try:
             if self.name in ("claude", "antigravity"):
-                r = subprocess.run(self.cmd("plugin", "list", "--json"), capture_output=True, text=True, timeout=30)
+                cmd = self.cmd("plugin", "list", "--json")
+                if cmd is None:
+                    return None
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                 if r.returncode != 0:
                     return False
                 key, want = ("id", PLUGIN) if self.name == "claude" else ("name", "divan")
@@ -144,7 +148,8 @@ def plan(remove: bool, only: list[str] | None) -> list[dict]:
     out = []
     for n in names:
         c = CLIENTS[n]
-        detected = find(c.binary) is not None
+        command_prefix = c.cmd()
+        detected = command_prefix is not None
         inst = c.installed() if detected else None
         steps = remove_steps(c, inst, owned) if remove else c.add
         if not detected:
@@ -154,7 +159,8 @@ def plan(remove: bool, only: list[str] | None) -> list[dict]:
         else:
             action = "none" if inst else "install"
         out.append({"name": n, "detected": detected, "installed": inst, "action": action,
-                    "commands": [c.cmd(*a) for _, a in steps] if action in ("install", "remove") else [],
+                    "commands": [[*command_prefix, *a] for _, a in steps]
+                    if command_prefix is not None and action in ("install", "remove") else [],
                     "kinds": [k for k, _ in steps] if action in ("install", "remove") else [],
                     "notice": c.note})
     return out

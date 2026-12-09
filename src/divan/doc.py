@@ -21,7 +21,8 @@ _Loader.add_implicit_resolver(
 )
 
 _FM = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.S | re.M)
-_TOML_FM = re.compile(r"\A\+\+\+[ \t]*\r?\n(.*?)^\+\+\+[ \t]*\r?$", re.S | re.M)
+_TOML_FM_OPEN = re.compile(r"\A\+\+\+[ \t]*\r?\n")
+_TOML_FM_CLOSE = re.compile(r"^\+\+\+[ \t]*\r?$", re.M)
 
 
 @dataclass
@@ -68,10 +69,30 @@ def _norm(v):
     return str(v)  # dates etc.
 
 
+def _toml_frontmatter(text: str) -> tuple[dict, int, str | None] | None:
+    start = _TOML_FM_OPEN.match(text)
+    if start is None:
+        return None
+
+    first = None
+    for close in _TOML_FM_CLOSE.finditer(text, start.end()):
+        raw = text[start.end():close.start()]
+        try:
+            return _norm(tomllib.loads(raw)), close.end(), None
+        except Exception as e:
+            if first is None:
+                first = (raw, close.end(), e)
+    if first is None:
+        return None
+    # No candidate parsed: keep the original error, recovery and body boundary.
+    raw, end, error = first
+    msg = str(error).splitlines()[0] if str(error) else type(error).__name__
+    return _lenient_toml(raw), end, f"frontmatter does not parse: {msg}"
+
+
 def parse(text: str, name: str) -> Doc:
     fm, body, err, has, end_line = {}, text, None, False, 0
     m = _FM.match(text)
-    mt = None if m else _TOML_FM.match(text)
     if m:
         has = True
         body = text[m.end():]
@@ -86,16 +107,14 @@ def parse(text: str, name: str) -> Doc:
         except Exception as e:  # yaml.YAMLError or ValueError
             err = f"frontmatter does not parse: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
             fm = _lenient(m.group(1))
-    elif mt:
-        has = True
-        body = text[mt.end():]
-        end_line = text.count("\n", 0, mt.end()) + 1
-        try:
-            data = tomllib.loads(mt.group(1))
-            fm = _norm(data)
-        except Exception as e:
-            err = f"frontmatter does not parse: {str(e).splitlines()[0] if str(e) else type(e).__name__}"
-            fm = _lenient_toml(mt.group(1))
+    else:
+        # A delimiter-looking line inside a multiline TOML string isn't the end.
+        mt = _toml_frontmatter(text)
+        if mt is not None:
+            fm, end, err = mt
+            has = True
+            body = text[end:]
+            end_line = text.count("\n", 0, end) + 1
     title = str(fm.get("title") or "").strip()
     if not title:
         h = re.search(r"^#\s+(.+)$", body, re.M)
