@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shlex
@@ -389,24 +390,34 @@ def test_an_index_that_cannot_be_replaced_moves_the_branch_back(world, monkeypat
     assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
 
 
-def _interrupt_after_ref(world):
+def _interrupt_pull(world, *, before_ref=False):
     # Exit at the real boundary, not an exception that runs the lock cleanup / branch rollback.
     program = """
 import os
+import sys
 from pathlib import Path
 from divan import pull
 from divan.config import load_context
 
-replace = os.replace
+replace, git = os.replace, pull.git
 def stop_before_index_replace(src, dst):
     if Path(dst).name == "index":
         os._exit(73)
     return replace(src, dst)
 
-pull.os.replace = stop_before_index_replace
+def stop_before_update_ref(top, *args, **kwargs):
+    if args[:1] == ("update-ref",) and "divan pull: fast-forward" in args:
+        os._exit(73)
+    return git(top, *args, **kwargs)
+
+if sys.argv[1] == "before-ref":
+    pull.git = stop_before_update_ref
+else:
+    pull.os.replace = stop_before_index_replace
 pull.pull_corpus(load_context("team", None).corpora["team"])
 """
-    r = subprocess.run([sys.executable, "-c", program], env=world.env, capture_output=True, text=True)
+    point = "before-ref" if before_ref else "after-ref"
+    r = subprocess.run([sys.executable, "-c", program, point], env=world.env, capture_output=True, text=True)
     assert r.returncode == 73, r.stderr
 
 
@@ -450,7 +461,7 @@ def test_interrupted_pull_recovers_index_but_keeps_later_worktree_edit(world, mo
     g(world.team, "add", "staged.md")
     gitdir = world.team / ".git"
     before = (gitdir / "index").read_bytes()
-    _interrupt_after_ref(world)
+    _interrupt_pull(world)
     assert g(world.team, "show", f"HEAD:{rel}") == incoming
     assert (gitdir / "index").read_bytes() == before
     assert (world.team / rel).read_text() == incoming
@@ -475,7 +486,7 @@ def test_interrupted_pull_does_not_guess_when_the_index_has_changed(world, monke
     rel = "notes/retry.md"
     incoming = "teammate updated the existing note\n"
     teammate(world, {rel: incoming})
-    _interrupt_after_ref(world)
+    _interrupt_pull(world)
     gitdir = world.team / ".git"
     (gitdir / "index.lock").unlink()
     write(world.team / rel, "my later staged draft\n")
@@ -496,3 +507,89 @@ def test_interrupted_pull_does_not_guess_when_the_index_has_changed(world, monke
     assert pull.pull_corpus(c).status == "current"
     assert (world.team / rel).read_text() == incoming
     assert not (gitdir / "divan-pull-recovery.json").exists()
+
+def test_interrupted_pull_explains_stale_lock_before_ref_update(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    rel = "notes/retry.md"
+    incoming = "the teammate's update\n"
+    teammate(world, {rel: incoming})
+    head = g(world.team, "rev-parse", "HEAD")
+    _interrupt_pull(world, before_ref=True)
+    lock_path = world.team / ".git" / "index.lock"
+    before = lock_path.read_bytes()
+    assert g(world.team, "rev-parse", "HEAD") == head
+    assert (world.team / rel).read_text() == incoming
+
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    r = pull.pull_corpus(c)
+    assert r.status == "skipped"
+    assert "an interrupted divan pull may have left index.lock" in r.message, r.message
+    assert "only after confirming it is stale" in r.message
+    assert lock_path.read_bytes() == before
+    assert g(world.team, "rev-parse", "HEAD") == head
+
+
+def test_an_index_lock_without_a_journal_is_left_alone(world):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/retry.md": "incoming\n"})
+    lock_path = world.team / ".git" / "index.lock"
+    with lock_path.open("xb") as lockfile:
+        lockfile.write(b"owned by another git command")
+        lockfile.flush()
+        _, reports = pull_team(world)
+        assert reports[0]["status"] == "skipped"
+        assert "index.lock exists" in reports[0]["message"]
+        assert "interrupted divan pull" not in reports[0]["message"]
+        assert lock_path.read_bytes() == b"owned by another git command"
+
+
+def test_interrupted_pull_recovers_despite_unrelated_staging(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    retry = "notes/retry.md"
+    teammate(world, {retry: "incoming bytes\n", "notes/new.md": NOTE})
+    _interrupt_pull(world)
+    (world.team / ".git" / "index.lock").unlink()
+
+    # One unrelated file is new, another is staged with an edit. Staging the
+    # already-correct contents of an affected file is harmless as well.
+    write(world.team / "unrelated.md", "new staged draft\n")
+    write(world.team / "notes/other.md", "edited staged draft\n")
+    g(world.team, "add", "unrelated.md", "notes/other.md", "notes/new.md")
+    write(world.team / retry, "leave my unstaged draft alone\n")
+    assert g(world.team, "show", f":{retry}") != "incoming bytes\n"
+
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    r = pull.pull_corpus(c)
+    assert r.status == "current" and "repaired the index" in r.message, r.message
+    assert g(world.team, "show", f":{retry}") == "incoming bytes\n"
+    assert g(world.team, "show", ":unrelated.md") == "new staged draft\n"
+    assert g(world.team, "show", ":notes/other.md") == "edited staged draft\n"
+    assert g(world.team, "show", ":notes/new.md") == NOTE
+    assert (world.team / retry).read_text() == "leave my unstaged draft alone\n"
+    assert set(g(world.team, "status", "--porcelain").splitlines()) == {
+        "M  notes/other.md", " M notes/retry.md", "A  unrelated.md",
+    }
+    assert not (world.team / ".git" / "divan-pull-recovery.json").exists()
+
+
+def test_interrupted_pull_can_recover_a_previous_version_journal(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    teammate(world, {"notes/retry.md": "incoming\n"})
+    gitdir = world.team / ".git"
+    old_head = g(world.team, "rev-parse", "HEAD").strip()
+    old_hash = hashlib.sha256((gitdir / "index").read_bytes()).hexdigest()
+    _interrupt_pull(world)
+    (gitdir / "index.lock").unlink()
+    tip = g(world.team, "rev-parse", "HEAD").strip()
+    marker = gitdir / "divan-pull-recovery.json"
+    marker.write_text(json.dumps({"branch": "main", "head": old_head, "tip": tip, "index_hash": old_hash}),
+                      encoding="utf-8")
+
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    result = pull.pull_corpus(c)
+    assert result.status == "current" and "repaired the index" in result.message, result.message
+    assert g(world.team, "status", "--porcelain") == ""
+    assert not marker.exists()

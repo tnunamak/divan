@@ -44,6 +44,9 @@ IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", 
 RECOVERY = "divan-pull-recovery.json"
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 BUSY_INDEX = "git is busy in this clone (index.lock exists); it will be retried"
+INTERRUPTED_INDEX = ("an interrupted divan pull may have left index.lock. Wait for any active git command; "
+                     "remove index.lock only after confirming it is stale, then run divan pull again")
+STAGED_ENTRY = re.compile(r"[0-7]{6} (?:[a-f0-9]{40}|[a-f0-9]{64}) [0-3]")
 
 
 @dataclass
@@ -186,11 +189,13 @@ def _worktree_entry(top: Path, rel: str, env: dict, normalize_to: tuple[str, str
             return mode, clean
     return mode, raw
 
-def _plan(top: Path, head: str, tip: str, env: dict) -> tuple[list[str], list[tuple[str, tuple[str, str] | None]]]:
+def _plan(top: Path, head: str, tip: str, env: dict, *,
+          changed: set[str] | None = None) -> tuple[list[str], list[tuple[str, tuple[str, str] | None]]]:
     """Paths the update changes that are dirty locally: (blocking, adoptable). Adoptable ones already
     hold the incoming content, so staging them first lets the fast-forward through. `env` names the
     index to read (the private copy, see _fast_forward)."""
-    changed = _changed_paths(top, head, tip)
+    if changed is None:
+        changed = _changed_paths(top, head, tip)
     if not changed:
         return [], []
     # One status of the whole tree (not a pathspec per changed file, which can exceed the argument limit).
@@ -225,7 +230,8 @@ class _Recovery:
     branch: str
     head: str
     tip: str
-    index_hash: str | None
+    index_entries: dict[str, tuple[str, ...]] | None
+    index_hash: str | None = None  # Older interrupted pulls recorded the whole index.
 
 
 def _read_recovery(path: Path) -> _Recovery | None:
@@ -235,26 +241,38 @@ def _read_recovery(path: Path) -> _Recovery | None:
         return None
     try:
         value = json.loads(data)
-        if not isinstance(value, dict) or set(value) != {"branch", "head", "tip", "index_hash"}:
+        common = {"branch", "head", "tip"}
+        if not isinstance(value, dict) or set(value) not in (common | {"index_hash"}, common | {"index_entries"}):
             raise ValueError
-        if (not isinstance(value["branch"], str) or not value["branch"]
-                or any(not isinstance(value[k], str) or not OID.fullmatch(value[k]) for k in ("head", "tip"))
-                or value["head"] == value["tip"]
-                or (value["index_hash"] is not None and (not isinstance(value["index_hash"], str)
-                    or not re.fullmatch(r"[a-f0-9]{64}", value["index_hash"])))):
+        branch, head, tip = (value[k] for k in ("branch", "head", "tip"))
+        if (not isinstance(branch, str) or not branch
+                or any(not isinstance(oid, str) or not OID.fullmatch(oid) for oid in (head, tip)) or head == tip):
             raise ValueError
-        return _Recovery(**value)
+        if "index_hash" in value:
+            legacy = value["index_hash"]
+            if legacy is not None and (not isinstance(legacy, str) or not re.fullmatch(r"[a-f0-9]{64}", legacy)):
+                raise ValueError
+            return _Recovery(branch, head, tip, None, legacy)
+        entries = value["index_entries"]
+        if not isinstance(entries, dict) or any(
+            not path or "\0" in path or not isinstance(rows, list) or not rows
+            or any(not isinstance(row, str) or not STAGED_ENTRY.fullmatch(row) for row in rows)
+            for path, rows in entries.items()
+        ):
+            raise ValueError
+        return _Recovery(branch, head, tip, {path: tuple(rows) for path, rows in entries.items()})
     except ValueError:
         raise ConfigError(f"cannot read {RECOVERY}; no recovery was attempted. Inspect git status before removing it") from None
 
 
-def _write_recovery(path: Path, branch: str, head: str, tip: str, index_hash: str | None) -> None:
+def _write_recovery(path: Path, branch: str, head: str, tip: str,
+                    index_entries: dict[str, tuple[str, ...]]) -> None:
     # A killed process must leave the old complete journal or the new complete journal, never half of one.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                      prefix=path.name + ".", delete=False) as stream:
         tmp = Path(stream.name)
         try:
-            json.dump({"branch": branch, "head": head, "tip": tip, "index_hash": index_hash}, stream)
+            json.dump({"branch": branch, "head": head, "tip": tip, "index_entries": index_entries}, stream)
             stream.flush()
             os.fsync(stream.fileno())
             stream.close()  # Windows cannot rename an open file
@@ -272,6 +290,20 @@ def _index_hash(index: Path) -> str | None:
 
 def _changed_paths(top: Path, head: str, tip: str) -> set[str]:
     return {p for p in git(top, "diff", "--name-only", "-z", "--no-renames", head, tip).stdout.split("\0") if p}
+
+
+def _staged_entries(top: Path, paths: set[str], env: dict) -> dict[str, tuple[str, ...]]:
+    """The mode, blob and conflict stage for each present path; ignore index caching metadata."""
+    if not paths:
+        return {}
+    entries: dict[str, list[str]] = {}
+    # One literal path comparison per row; do not put a potentially long or magic pathspec on argv.
+    for record in git(top, "ls-files", "--stage", "-z", env=env).stdout.split("\0"):
+        if record:
+            meta, path = record.split("\t", 1)
+            if path in paths:
+                entries.setdefault(path, []).append(meta)
+    return {path: tuple(rows) for path, rows in entries.items()}
 
 
 def _on_branch(top: Path, branch: str, head: str) -> bool:
@@ -343,16 +375,18 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
                 return res("skipped", "the branch moved during the pull; it will be retried")
             tx.env = _eol_env(top, tx.env)
             git(top, "update-index", "-q", "--refresh", env=tx.env, check=False)
-            blocking, adopt = _plan(top, head, tip, tx.env)
+            paths = _changed_paths(top, head, tip)
+            blocking, adopt = _plan(top, head, tip, tx.env, changed=paths)
             if blocking:
                 return res("skipped", f"local changes to {_path_summary(blocking)} differ from the incoming version; "
                                       "commit, land or discard them, then run divan pull")
+            starting_entries = _staged_entries(top, paths, tx.env)
             for rel, entry in adopt:   # these files already hold the incoming bytes (a landed note)
                 if entry is None:
                     git(top, "update-index", "--force-remove", "--", rel, env=tx.env)
                 else:
                     git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}", env=tx.env)
-            _write_recovery(marker, branch, head, tip, _index_hash(tx.real))
+            _write_recovery(marker, branch, head, tip, starting_entries)
             # The same checkout safety check git's fast-forward makes. No hooks or global/system filters.
             rt = git(top, "read-tree", "-m", "-u", head, tip, env=tx.env, check=False)
             if rt.returncode != 0:
@@ -367,7 +401,7 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
                 raise
             marker.unlink(missing_ok=True)
     except _IndexBusy:
-        return res("skipped", BUSY_INDEX)
+        return res("skipped", INTERRUPTED_INDEX if marker.exists() else BUSY_INDEX)
     n = git(top, "rev-list", "--count", f"{head}..{tip}").stdout.strip()
     return res("updated", f"pulled {n} commit{'s' if n != '1' else ''}")
 
@@ -383,19 +417,25 @@ def _recover_index(top: Path, gitdir: Path, pending: _Recovery, res) -> Result |
                          env=tx.env).stdout.split("\0")
             stale = affected.intersection(staged)
             if stale:
-                if _index_hash(tx.real) != pending.index_hash:
-                    # Someone may have deliberately staged the old contents since the interruption.
-                    # Do not guess whether to keep those entries, even if they match the old commit.
-                    return res("skipped", f"an interrupted pull changed {_path_summary(stale)} and the index "
-                               "has also changed. Inspect git diff --cached and save any staging you want; "
-                               "then use git --literal-pathspecs reset -q HEAD -- <affected paths only> and rerun divan pull")
+                if pending.index_entries is None:
+                    # Old journals lack per-path evidence; keep the original conservative check.
+                    changed = stale if _index_hash(tx.real) != pending.index_hash else set()
+                else:
+                    current = _staged_entries(top, stale, tx.env)
+                    changed = {path for path in stale
+                               if current.get(path, ()) != pending.index_entries.get(path, ())}
+                if changed:
+                    return res("skipped", f"an interrupted pull left index entries to recover in "
+                               f"{_path_summary(changed)}, but their staged state cannot be safely confirmed. "
+                               "Inspect git diff --cached and save any staging you want; then use "
+                               "git --literal-pathspecs reset -q HEAD -- <affected paths only> and rerun divan pull")
                 # Two-way, index-only read-tree preserves unrelated staged work and sparse/index semantics.
                 git(top, "read-tree", "-i", "-m", pending.head, pending.tip, env=tx.env)
                 tx.prepare()
                 tx.commit()
             (gitdir / RECOVERY).unlink(missing_ok=True)
     except _IndexBusy:
-        return res("skipped", BUSY_INDEX + "; if it is stale, remove it only after confirming git has stopped")
+        return res("skipped", INTERRUPTED_INDEX)
     return None
 
 
@@ -440,6 +480,9 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
         return res("skipped", "detached HEAD")
     if any((gitdir / f).exists() for f in IN_PROGRESS):
         return res("skipped", "a merge, rebase or similar is in progress")
+    pending = _read_recovery(gitdir / RECOVERY)
+    if pending and branch == pending.branch and (gitdir / "index.lock").exists():
+        return res("skipped", INTERRUPTED_INDEX)
     remote = push_remote(top)
     url = git(top, "remote", "get-url", remote).stdout.strip()
     if c.remote:
@@ -450,7 +493,6 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
         dbranch = head_branch(_net(top, "ls-remote", "--symref", "--", url, "HEAD").stdout, remote)
     if branch != dbranch:
         return res("skipped", f"on branch {branch}; only {dbranch} is pulled")
-    pending = _read_recovery(gitdir / RECOVERY)
     repaired = False
     if pending:
         head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
