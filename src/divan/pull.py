@@ -5,7 +5,7 @@ A pull touches a clone only when all of these hold:
   - the remote is the corpus's configured `remote` (same check as `land`);
   - the local branch has no commits the remote lacks (otherwise: diverged, left to you);
   - every file the update changes is either unchanged locally, or already holds exactly the incoming
-    bytes (a note you landed: `land` pushes it without committing it locally).
+    Git blob after built-in clean conversion (as with a note landed without a local commit).
 An interrupted pull leaves a journal so the original transition can be safely finished before any newer one.
 Anything else is skipped with a reason, recorded for `divan corpora` and the session note.
 Git's own fast-forward still checks the working tree, so a file that changes during a pull is kept.
@@ -17,20 +17,22 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from . import lock, privdir
 from .config import ConfigError, Context, Corpus
 from .join import checkout_env
-from .exe import find
+from .exe import find_git_tool
 from .land import destination_branch, entry_at, git, git_cmd, hash_blob, head_branch, matches_configured, push_remote
 
 PULL_EVERY = 3600          # seconds between automatic pulls
@@ -60,18 +62,36 @@ def _key(c: Corpus) -> str:
     return hashlib.sha256(str(c.root).encode()).hexdigest()[:16] + ".json"
 
 
+def _git_shell_arg(path: str) -> str:
+    # Git for Windows parses these command strings with its POSIX shell, not cmd.exe.
+    return shlex.quote(path.replace("\\", "/") if os.name == "nt" else path)
+
+
+def _no_prompt_command() -> str:
+    # A Git distribution need not ship false. Python is the trusted executable that started divan.
+    return f"{_git_shell_arg(sys.executable)} -I -S -c {shlex.quote('raise SystemExit(1)')}"
+
+
 def net_env(top: Path) -> dict:
     """No prompts and no password dialogs: a pull runs unattended, often with no terminal. Stored
     credentials (credential helpers, an ssh agent, unencrypted keys) still work. GIT_TERMINAL_PROMPT
     alone does not stop git from calling an askpass program, which can open a dialog."""
-    false = find("false") or "/bin/false"
-    e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_ASKPASS=false,
-             SSH_ASKPASS=false, SSH_ASKPASS_REQUIRE="never")
+    false = find_git_tool("false")
+    e = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
+             GIT_ASKPASS=_git_shell_arg(false) if false else _no_prompt_command(),
+             SSH_ASKPASS_REQUIRE="never")
+    # OpenSSH wants an executable path here, not a shell command. If no false exists, drop any
+    # inherited askpass and rely on its explicit never setting and our default BatchMode.
+    if false:
+        e["SSH_ASKPASS"] = false
+    else:
+        e.pop("SSH_ASKPASS", None)
     has_ssh_cmd = git(top, "config", "--get", "core.sshCommand", check=False).stdout.strip()
     if not e.get("GIT_SSH_COMMAND") and not has_ssh_cmd:
-        e["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+        ssh = find_git_tool("ssh")
+        e["GIT_SSH_COMMAND"] = (f"{_git_shell_arg(ssh)} -o BatchMode=yes -o ConnectTimeout=15"
+                                if ssh else _no_prompt_command())
     return e
-
 
 def _net(top: Path, *args) -> subprocess.CompletedProcess:
     try:
@@ -82,18 +102,89 @@ def _net(top: Path, *args) -> subprocess.CompletedProcess:
         raise ConfigError(f"git {args[0]} timed out after {FETCH_TIMEOUT}s") from None
 
 
-def _worktree_entry(top: Path, rel: str) -> tuple[str, str] | None | bool:
-    """(mode, blob id) of the file on disk, None if absent, False if it is something else (dir, symlink)."""
+def _eol_env(top: Path, git_env: dict) -> dict:
+    """Carry only Git's built-in line-ending preferences into the protected checkout."""
+    env = dict(git_env)
+    env.pop("GIT_CONFIG_PARAMETERS", None)
+    settings = []
+    for key, allowed in (
+        ("core.autocrlf", {"true", "false", "input"}),
+        ("core.eol", {"lf", "crlf", "native"}),
+    ):
+        value = git(top, "config", "--type=bool-or-str", "--get", key, check=False).stdout.strip().lower()
+        if value in allowed:
+            settings.append((key, value))
+    env["GIT_CONFIG_COUNT"] = str(len(settings))
+    for i, (key, value) in enumerate(settings):
+        env[f"GIT_CONFIG_KEY_{i}"] = key
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+    return env
+
+
+_CLEAN_ATTRIBUTES = ("filter", "text", "crlf", "eol", "ident", "working-tree-encoding")
+
+
+def _attributes(top: Path, rel: str, env: dict, extra: tuple[str, ...] = ()) -> tuple[str, ...] | None:
+    out = git(top, *extra, "check-attr", "-z", *_CLEAN_ATTRIBUTES, "--", rel, env=env, check=False)
+    fields = out.stdout.split("\0")
+    if out.returncode != 0 or fields[1:-1:3] != list(_CLEAN_ATTRIBUTES):
+        return None
+    return tuple(fields[2:-1:3])
+
+
+def _builtin_clean_blob(top: Path, rel: str, data: bytes, env: dict) -> str | None:
+    """Ask Git to clean these bytes without loading any external filter commands.
+
+    Filters in a corpus's local Git config are not removed by checkout_env.
+    Use separate, empty Git metadata, keeping the worktree and read-only access
+    to its private index and objects (Git's text=auto also consults the index).
+    A custom driver or a difference in attribute resolution is not evidence
+    for adopting a file; compare its raw bytes instead.
+    """
+    expected = _attributes(top, rel, env)
+    if expected is None or expected[0] not in ("unspecified", "unset"):
+        return None
+    object_dir = git(top, "rev-parse", "--git-path", "objects").stdout.strip()
+    object_format = git(top, "rev-parse", "--show-object-format", check=False).stdout.strip()
+    safe_config_keys = {"GIT_CONFIG_COUNT"}
+    for i in range(int(env.get("GIT_CONFIG_COUNT", "0"))):
+        safe_config_keys.update((f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}"))
+    clean_env = checkout_env({k: v for k, v in env.items() if not k.startswith("GIT_")})
+    clean_env.update({k: env[k] for k in safe_config_keys if k in env})
+    with tempfile.TemporaryDirectory(prefix="divan-clean-") as work:
+        scratch = Path(work) / "git"
+        hash_format = ("--object-format=sha256",) if object_format == "sha256" else ()
+        initialized = git(Path(work), "init", "-q", "--bare", "--template=", *hash_format, str(scratch),
+                          env=clean_env, check=False)
+        if initialized.returncode != 0:
+            return None
+        clean_env["GIT_OBJECT_DIRECTORY"] = str((top / object_dir).resolve())
+        clean_env["GIT_INDEX_FILE"] = env["GIT_INDEX_FILE"]
+        isolated = (f"--git-dir={scratch}", f"--work-tree={top}")
+        if _attributes(top, rel, clean_env, isolated) != expected:
+            return None
+        clean = git(top, *isolated, "hash-object", f"--path={rel}", "--stdin", input=data, env=clean_env,
+                    check=False)
+        return clean.stdout.strip() if clean.returncode == 0 else None
+
+
+def _worktree_entry(top: Path, rel: str, env: dict, normalize_to: tuple[str, str] | None) -> tuple[str, str] | None | bool:
+    """(mode, blob id) of the file on disk, None if absent, False if it is not a regular file."""
     p = top / rel
     try:
         st = os.lstat(p)
     except FileNotFoundError:
         return None
-    if not os.path.isfile(p) or os.path.islink(p):
+    if not stat.S_ISREG(st.st_mode):
         return False
     mode = "100755" if st.st_mode & 0o111 else "100644"
-    return mode, hash_blob(top, p.read_bytes())
-
+    data = p.read_bytes()
+    raw = hash_blob(top, data)
+    if normalize_to and mode == normalize_to[0] and raw != normalize_to[1]:
+        clean = _builtin_clean_blob(top, rel, data, env)
+        if clean is not None:
+            return mode, clean
+    return mode, raw
 
 def _plan(top: Path, head: str, tip: str, env: dict) -> tuple[list[str], list[tuple[str, tuple[str, str] | None]]]:
     """Paths the update changes that are dirty locally: (blocking, adoptable). Adoptable ones already
@@ -108,9 +199,11 @@ def _plan(top: Path, head: str, tip: str, env: dict) -> tuple[list[str], list[tu
     blocking, adopt = [], []
     for rel in sorted(dirty):
         theirs = entry_at(top, tip, rel)
-        # Adopt only if the file on disk already holds the incoming version and nothing else is
-        # staged for it: the index has HEAD's version, or already the incoming one.
-        if _worktree_entry(top, rel) == theirs and index_entry(top, rel, env) in (entry_at(top, head, rel), theirs):
+        # Adopt only if the file already holds the incoming version and no other version is staged.
+        # Do not infer equivalence from current attributes if the incoming update changes those attributes.
+        attrs_changing = any((parent / ".gitattributes").as_posix() in changed for parent in PurePosixPath(rel).parents)
+        if (index_entry(top, rel, env) in (entry_at(top, head, rel), theirs)
+                and _worktree_entry(top, rel, env, None if attrs_changing else theirs) == theirs):
             adopt.append((rel, theirs))
         else:
             blocking.append(rel)
@@ -248,6 +341,7 @@ def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res
         with _index_transaction(gitdir) as tx:
             if not _on_branch(top, branch, head):
                 return res("skipped", "the branch moved during the pull; it will be retried")
+            tx.env = _eol_env(top, tx.env)
             git(top, "update-index", "-q", "--refresh", env=tx.env, check=False)
             blocking, adopt = _plan(top, head, tip, tx.env)
             if blocking:

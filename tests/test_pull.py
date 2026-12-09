@@ -1,12 +1,16 @@
 import json
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from conftest import write
 from test_land import _set_remote, g, setup_repo
 
-from divan import hooks, pull
+from divan import exe, hooks, pull
 from divan.config import load_context
 
 
@@ -59,6 +63,50 @@ def test_pull_after_land_adopts_the_landed_file(world):
     assert res[0]["status"] == "updated", res
     assert g(world.team, "status", "--porcelain") == ""
     assert (world.team / "notes" / "theirs.md").exists()
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_pull_adopts_matching_crlf_text_without_replacing_a_different_edit(world, tracked):
+    setup_repo(world, world.tmp)
+    rel = "notes/gossamer.md"
+    g(world.team, "config", "core.autocrlf", "true")
+    if tracked:
+        teammate(world, {rel: NOTE.replace("Gossamer", "Earlier")})
+        assert pull_team(world)[1][0]["status"] == "updated"
+    teammate(world, {rel: NOTE})
+    p = world.team / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    crlf = NOTE.replace("\n", "\r\n").encode()
+    draft = crlf.replace(b"cache.", b"cache (unsaved).")
+    p.write_bytes(draft)
+    assert pull_team(world)[1][0]["status"] == "skipped"
+    assert p.read_bytes() == draft
+    p.write_bytes(crlf)
+    assert pull_team(world)[1][0]["status"] == "updated"
+    assert g(world.team, "status", "--porcelain") == ""
+    assert p.read_bytes() == crlf
+
+
+def _clean_env(world):
+    repo = world.team
+    return pull._eol_env(repo, dict(pull.checkout_env(os.environ), GIT_INDEX_FILE=str(repo / ".git" / "index")))
+
+
+def test_clean_comparison_never_loads_a_configured_driver(world):
+    setup_repo(world, world.tmp)
+    g(world.team, "config", "core.autocrlf", "true")
+    g(world.team, "config", "filter.private-note.clean", "divan-test-no-such-clean-program")
+    g(world.team, "config", "filter.private-note.required", "true")
+    write(world.team / ".gitattributes", "*.md filter=private-note\n")
+    assert pull._builtin_clean_blob(world.team, "notes/new.md", b"unchanged\r\n", _clean_env(world)) is None
+
+
+def test_clean_comparison_respects_non_text_attributes(world):
+    setup_repo(world, world.tmp)
+    g(world.team, "config", "core.autocrlf", "true")
+    write(world.team / ".gitattributes", "notes/raw.md -text\n")
+    data = b"retain byte-for-byte\r\n"
+    assert pull._builtin_clean_blob(world.team, "notes/raw.md", data, _clean_env(world)) == pull.hash_blob(world.team, data)
 
 
 def test_pull_keeps_local_edits_and_says_which_file_blocks(world):
@@ -187,10 +235,40 @@ def test_unattended_git_cannot_prompt_or_open_a_password_dialog(tmp_path, monkey
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     e = pull.net_env(tmp_path)
     assert e["GIT_TERMINAL_PROMPT"] == "0" and e["SSH_ASKPASS_REQUIRE"] == "never"
-    assert Path(e["GIT_ASKPASS"]).stem.lower() == "false" and Path(e["SSH_ASKPASS"]).stem.lower() == "false"
-    assert "BatchMode=yes" in e["GIT_SSH_COMMAND"]
+    if (false := pull.find_git_tool("false")):
+        assert e["GIT_ASKPASS"] == pull._git_shell_arg(false) and e["SSH_ASKPASS"] == false
+    else:
+        assert "SSH_ASKPASS" not in e and "SystemExit(1)" in e["GIT_ASKPASS"]
+    if (ssh := pull.find_git_tool("ssh")):
+        assert e["GIT_SSH_COMMAND"].startswith(pull._git_shell_arg(ssh) + " ")
+        assert "BatchMode=yes" in e["GIT_SSH_COMMAND"]
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i mykey")
     assert pull.net_env(tmp_path)["GIT_SSH_COMMAND"] == "ssh -i mykey"   # the user's own command is kept
+
+
+def test_windows_git_tools_come_from_the_trusted_git_install(tmp_path):
+    installation = tmp_path / "Git for Windows"
+    for folder in ("cmd", "mingw64/bin", "usr/bin"):
+        (installation / folder).mkdir(parents=True)
+    for name in ("false", "ssh"):
+        tool = installation / "usr" / "bin" / f"{name}.exe"
+        tool.touch()
+        tool.chmod(0o755)
+        assert exe._windows_git_tool(name, str(installation / "cmd" / "git.exe")) == str(tool)
+        assert exe._windows_git_tool(name, str(installation / "mingw64" / "bin" / "git.exe")) == str(tool)
+
+
+def test_git_askpass_without_false_fails_closed(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setattr(pull, "find_git_tool", lambda name: None)
+    monkeypatch.setenv("SSH_ASKPASS", "/nonexistent/user-dialog")
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    e = pull.net_env(tmp_path)
+    assert "SSH_ASKPASS" not in e and e["SSH_ASKPASS_REQUIRE"] == "never"
+    assert "SystemExit(1)" in e["GIT_SSH_COMMAND"]
+    result = subprocess.run([*shlex.split(e["GIT_ASKPASS"]), "synthetic prompt"],
+                            stdin=subprocess.DEVNULL, capture_output=True)
+    assert result.returncode == 1 and result.stdout == b""
 
 
 def test_a_staged_draft_is_never_replaced(world):
