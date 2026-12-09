@@ -6,6 +6,7 @@ A pull touches a clone only when all of these hold:
   - the local branch has no commits the remote lacks (otherwise: diverged, left to you);
   - every file the update changes is either unchanged locally, or already holds exactly the incoming
     bytes (a note you landed: `land` pushes it without committing it locally).
+An interrupted pull leaves a journal so the original transition can be safely finished before any newer one.
 Anything else is skipped with a reason, recorded for `divan corpora` and the session note.
 Git's own fast-forward still checks the working tree, so a file that changes during a pull is kept.
 
@@ -15,12 +16,16 @@ so the hook and `divan find` never wait on the network.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from . import lock, privdir
 from .config import ConfigError, Context, Corpus
@@ -34,6 +39,9 @@ FETCH_TIMEOUT = 60         # seconds for one fetch or ls-remote (git has no http
 DETACHED = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
              | subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
+RECOVERY = "divan-pull-recovery.json"
+OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+BUSY_INDEX = "git is busy in this clone (index.lock exists); it will be retried"
 
 
 @dataclass
@@ -91,7 +99,7 @@ def _plan(top: Path, head: str, tip: str, env: dict) -> tuple[list[str], list[tu
     """Paths the update changes that are dirty locally: (blocking, adoptable). Adoptable ones already
     hold the incoming content, so staging them first lets the fast-forward through. `env` names the
     index to read (the private copy, see _fast_forward)."""
-    changed = {p for p in git(top, "diff", "--name-only", "-z", "--no-renames", head, tip).stdout.split("\0") if p}
+    changed = _changed_paths(top, head, tip)
     if not changed:
         return [], []
     # One status of the whole tree (not a pathspec per changed file, which can exceed the argument limit).
@@ -119,73 +127,182 @@ def index_entry(top: Path, rel: str, env: dict) -> tuple[str, str] | None | bool
     return False if len(out) > 1 or stage != "0" else (mode, sha)
 
 
-def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res) -> Result:
-    """Move `branch`, the working tree and the index from `head` to `tip` as one transaction.
+@dataclass(frozen=True)
+class _Recovery:
+    branch: str
+    head: str
+    tip: str
+    index_hash: str | None
 
-    It holds git's own index lock (`index.lock`, created exclusively, the way git does) from the
-    check to the end, so a git command you run meanwhile fails with "index.lock exists" instead
-    of having its staging overwritten. All work happens on a private copy of the index; the real
-    index is replaced only at the end, by renaming the lock file over it, as git commits an index.
-    Until then nothing you staged is touched; if anything fails, the copy is thrown away."""
-    index_lock, copy = gitdir / "index.lock", gitdir / f"divan-pull-index-{os.getpid()}"
+
+def _read_recovery(path: Path) -> _Recovery | None:
     try:
-        lfd = os.open(index_lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        value = json.loads(data)
+        if not isinstance(value, dict) or set(value) != {"branch", "head", "tip", "index_hash"}:
+            raise ValueError
+        if (not isinstance(value["branch"], str) or not value["branch"]
+                or any(not isinstance(value[k], str) or not OID.fullmatch(value[k]) for k in ("head", "tip"))
+                or value["head"] == value["tip"]
+                or (value["index_hash"] is not None and (not isinstance(value["index_hash"], str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", value["index_hash"])))):
+            raise ValueError
+        return _Recovery(**value)
+    except ValueError:
+        raise ConfigError(f"cannot read {RECOVERY}; no recovery was attempted. Inspect git status before removing it") from None
+
+
+def _write_recovery(path: Path, branch: str, head: str, tip: str, index_hash: str | None) -> None:
+    # A killed process must leave the old complete journal or the new complete journal, never half of one.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=path.name + ".", delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump({"branch": branch, "head": head, "tip": tip, "index_hash": index_hash}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()  # Windows cannot rename an open file
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _index_hash(index: Path) -> str | None:
+    try:
+        return hashlib.sha256(index.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _changed_paths(top: Path, head: str, tip: str) -> set[str]:
+    return {p for p in git(top, "diff", "--name-only", "-z", "--no-renames", head, tip).stdout.split("\0") if p}
+
+
+def _on_branch(top: Path, branch: str, head: str) -> bool:
+    return (git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() == head
+            and git(top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == branch)
+
+
+class _IndexBusy(Exception):
+    pass
+
+
+@dataclass
+class _IndexTransaction:
+    real: Path
+    copy: Path
+    lockfile: Path
+    stream: BinaryIO
+    env: dict
+    committed: bool = False
+
+    def prepare(self) -> None:
+        # Finish all the disk writes before moving HEAD. The lock remains in place for other git users.
+        data = self.copy.read_bytes()
+        self.stream.write(data)
+        self.stream.flush()
+        os.fsync(self.stream.fileno())
+        if os.fstat(self.stream.fileno()).st_size != len(data):
+            raise ConfigError("could not write the replacement index")
+        self.stream.close()  # Windows cannot rename an open file
+
+    def commit(self) -> None:
+        os.replace(self.lockfile, self.real)
+        self.committed = True
+
+
+@contextmanager
+def _index_transaction(gitdir: Path):
+    # The real index is replaced only by renaming git's exclusive lock over it. All edits use a private copy.
+    lockfile, copy = gitdir / "index.lock", gitdir / f"divan-pull-index-{os.getpid()}"
+    try:
+        fd = os.open(lockfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
     except FileExistsError:
-        return res("skipped", "git is busy in this clone (index.lock exists); it will be retried")
-    committed = False
+        raise _IndexBusy from None
+    stream = os.fdopen(fd, "wb")
+    real = gitdir / "index"
+    tx = _IndexTransaction(real, copy, lockfile, stream, dict(checkout_env(os.environ), GIT_INDEX_FILE=str(copy)))
     try:
-        if (git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip() != head
-                or git(top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != branch):
-            return res("skipped", "the branch moved during the pull; it will be retried")
-        real = gitdir / "index"
         if real.exists():
             shutil.copyfile(real, copy)
-        env = dict(checkout_env(os.environ), GIT_INDEX_FILE=str(copy))
-        git(top, "update-index", "-q", "--refresh", env=env, check=False)
-        blocking, adopt = _plan(top, head, tip, env)
-        if blocking:
-            shown = ", ".join(blocking[:3]) + (f" and {len(blocking) - 3} more" if len(blocking) > 3 else "")
-            return res("skipped", f"local changes to {shown} differ from the incoming version; "
-                                  "commit, land or discard them, then run divan pull")
-        for rel, entry in adopt:   # these files already hold the incoming bytes (a landed note)
-            if entry is None:
-                git(top, "update-index", "--force-remove", "--", rel, env=env)
-            else:
-                git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}", env=env)
-        # Two-way merge, the same check git's own fast-forward makes: it refuses to overwrite any file
-        # that differs from the index. No hooks, no global or system config (no filter a corpus could
-        # select; see join.checkout_env).
-        rt = git(top, "read-tree", "-m", "-u", head, tip, env=env, check=False)
-        if rt.returncode != 0:
-            raise ConfigError("fast-forward refused: " + (rt.stderr or rt.stdout).strip())
-        # The new index is complete and on disk before the branch moves. If the branch update then
-        # fails, the working tree already holds the incoming files and the next pull adopts them.
-        data = copy.read_bytes()
-        view = memoryview(data)
-        while view:
-            view = view[os.write(lfd, view):]
-        os.fsync(lfd)
-        if os.fstat(lfd).st_size != len(data):
-            raise ConfigError("could not write the new index; nothing was changed")
-        os.close(lfd)   # Windows cannot rename a file that is still open
-        lfd = None
-        git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
-        try:
-            os.replace(index_lock, real)   # on Windows, fails while another program holds the index open
-        except OSError:
-            # Never leave the branch ahead of the index: a commit would then undo the pull. Moved
-            # back, the branch is where a failed update-ref leaves it, and the next pull adopts the files.
-            git(top, "update-ref", "-m", "divan pull: undo", f"refs/heads/{branch}", head, tip, check=False)
-            raise
-        committed = True
+        yield tx
     finally:
-        if lfd is not None:
-            os.close(lfd)
-        if not committed:
-            index_lock.unlink(missing_ok=True)
+        stream.close()
+        if not tx.committed:
+            lockfile.unlink(missing_ok=True)
         copy.unlink(missing_ok=True)
+
+
+def _path_summary(paths) -> str:
+    paths = sorted(paths)
+    return ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+
+
+def _fast_forward(top: Path, gitdir: Path, branch: str, head: str, tip: str, res) -> Result:
+    """Move branch, checkout and index, with a journal to recover either interruption window."""
+    marker = gitdir / RECOVERY
+    try:
+        with _index_transaction(gitdir) as tx:
+            if not _on_branch(top, branch, head):
+                return res("skipped", "the branch moved during the pull; it will be retried")
+            git(top, "update-index", "-q", "--refresh", env=tx.env, check=False)
+            blocking, adopt = _plan(top, head, tip, tx.env)
+            if blocking:
+                return res("skipped", f"local changes to {_path_summary(blocking)} differ from the incoming version; "
+                                      "commit, land or discard them, then run divan pull")
+            for rel, entry in adopt:   # these files already hold the incoming bytes (a landed note)
+                if entry is None:
+                    git(top, "update-index", "--force-remove", "--", rel, env=tx.env)
+                else:
+                    git(top, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}", env=tx.env)
+            _write_recovery(marker, branch, head, tip, _index_hash(tx.real))
+            # The same checkout safety check git's fast-forward makes. No hooks or global/system filters.
+            rt = git(top, "read-tree", "-m", "-u", head, tip, env=tx.env, check=False)
+            if rt.returncode != 0:
+                raise ConfigError("fast-forward refused: " + (rt.stderr or rt.stdout).strip())
+            tx.prepare()
+            git(top, "update-ref", "-m", "divan pull: fast-forward", f"refs/heads/{branch}", tip, head)
+            try:
+                tx.commit()
+            except OSError:
+                # If possible put the branch back. If not, leave the journal for index-only recovery.
+                git(top, "update-ref", "-m", "divan pull: undo", f"refs/heads/{branch}", head, tip, check=False)
+                raise
+            marker.unlink(missing_ok=True)
+    except _IndexBusy:
+        return res("skipped", BUSY_INDEX)
     n = git(top, "rev-list", "--count", f"{head}..{tip}").stdout.strip()
     return res("updated", f"pulled {n} commit{'s' if n != '1' else ''}")
+
+
+def _recover_index(top: Path, gitdir: Path, pending: _Recovery, res) -> Result | None:
+    """HEAD reached the journal's tip: repair only the index, without touching worktree bytes."""
+    try:
+        with _index_transaction(gitdir) as tx:
+            if not _on_branch(top, pending.branch, pending.tip):
+                return res("skipped", "the branch moved during pull recovery; it will be retried")
+            affected = _changed_paths(top, pending.head, pending.tip)
+            staged = git(top, "diff", "--cached", "--name-only", "-z", "--no-renames", pending.tip,
+                         env=tx.env).stdout.split("\0")
+            stale = affected.intersection(staged)
+            if stale:
+                if _index_hash(tx.real) != pending.index_hash:
+                    # Someone may have deliberately staged the old contents since the interruption.
+                    # Do not guess whether to keep those entries, even if they match the old commit.
+                    return res("skipped", f"an interrupted pull changed {_path_summary(stale)} and the index "
+                               "has also changed. Inspect git diff --cached and save any staging you want; "
+                               "then use git --literal-pathspecs reset -q HEAD -- <affected paths only> and rerun divan pull")
+                # Two-way, index-only read-tree preserves unrelated staged work and sparse/index semantics.
+                git(top, "read-tree", "-i", "-m", pending.head, pending.tip, env=tx.env)
+                tx.prepare()
+                tx.commit()
+            (gitdir / RECOVERY).unlink(missing_ok=True)
+    except _IndexBusy:
+        return res("skipped", BUSY_INDEX + "; if it is stale, remove it only after confirming git has stopped")
+    return None
 
 
 def _recorded(c: Corpus, r: Result) -> Result:
@@ -239,6 +356,18 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
         dbranch = head_branch(_net(top, "ls-remote", "--symref", "--", url, "HEAD").stdout, remote)
     if branch != dbranch:
         return res("skipped", f"on branch {branch}; only {dbranch} is pulled")
+    pending = _read_recovery(gitdir / RECOVERY)
+    repaired = False
+    if pending:
+        head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
+        if branch != pending.branch or head not in (pending.head, pending.tip):
+            return res("skipped", f"the branch changed after an interrupted divan pull. Inspect git status "
+                                  f"and the previous heads in {RECOVERY} before clearing it")
+        if head == pending.tip:
+            blocked = _recover_index(top, gitdir, pending, res)
+            if blocked is not None:
+                return blocked
+            repaired, pending = True, None
     tmp = f"refs/divan/pull-{os.getpid()}"
     for old in git(top, "for-each-ref", "--format=%(refname)", "refs/divan/").stdout.split():
         if old.startswith("refs/divan/pull-"):   # left by a pull that was killed; we hold the lock
@@ -253,8 +382,19 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
         git(top, "update-ref", "-d", tmp, check=False)
     git(top, "update-ref", "-m", "divan pull", f"refs/remotes/{remote}/{dbranch}", tip, check=False)
     head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
+    if pending:
+        if head != pending.head:
+            return res("skipped", "the branch moved during pull recovery; it will be retried")
+        if (git(top, "merge-base", "--is-ancestor", pending.head, pending.tip, check=False).returncode != 0
+                or git(top, "merge-base", "--is-ancestor", pending.tip, tip, check=False).returncode != 0):
+            return res("skipped", f"the remote no longer contains the interrupted update. Keep local work and "
+                                  f"inspect git status and {RECOVERY} before reconciling the branch")
+        resumed = _fast_forward(top, gitdir, branch, pending.head, pending.tip, res)
+        if resumed.status != "updated" or pending.tip == tip:
+            return resumed
+        head = pending.tip
     if head == tip:
-        return res("current", "up to date")
+        return res("current", "up to date (repaired the index after an interrupted pull)" if repaired else "up to date")
     if not head or git(top, "merge-base", "--is-ancestor", tip, head, check=False).returncode == 0:
         if not head:
             return res("skipped", "the local branch has no commits")

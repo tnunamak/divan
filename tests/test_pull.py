@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from conftest import write
@@ -308,3 +309,112 @@ def test_an_index_that_cannot_be_replaced_moves_the_branch_back(world, monkeypat
     monkeypatch.setattr(pull.os, "replace", real_replace)
     assert pull.pull_corpus(c).status == "updated"
     assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
+
+
+def _interrupt_after_ref(world):
+    # Exit at the real boundary, not an exception that runs the lock cleanup / branch rollback.
+    program = """
+import os
+from pathlib import Path
+from divan import pull
+from divan.config import load_context
+
+replace = os.replace
+def stop_before_index_replace(src, dst):
+    if Path(dst).name == "index":
+        os._exit(73)
+    return replace(src, dst)
+
+pull.os.replace = stop_before_index_replace
+pull.pull_corpus(load_context("team", None).corpora["team"])
+"""
+    r = subprocess.run([sys.executable, "-c", program], env=world.env, capture_output=True, text=True)
+    assert r.returncode == 73, r.stderr
+
+
+def test_interrupted_pull_recovers_path_changed_again_upstream(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    first, latest = "first teammate update\n", "a later teammate update\n"
+    rel = "notes/retry.md"
+    teammate(world, {rel: first, "notes/new.md": NOTE})
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    write(world.team / "staged.md", "unrelated staged draft\n")
+    g(world.team, "add", "staged.md")
+    head = g(world.team, "rev-parse", "HEAD")
+    real_git = pull.git
+
+    def refuse_ref(top, *args, **kw):
+        if args[:1] == ("update-ref",) and "divan pull: fast-forward" in args:
+            raise pull.ConfigError("simulated: branch ref is busy")
+        return real_git(top, *args, **kw)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(pull, "git", refuse_ref)
+        assert pull.pull_corpus(c).status == "failed"
+    assert (world.team / rel).read_text() == first
+    assert g(world.team, "rev-parse", "HEAD") == head
+    teammate(world, {rel: latest})
+    r = pull.pull_corpus(c)
+    assert r.status == "updated", r.message
+    assert (world.team / rel).read_text() == latest
+    assert g(world.team, "status", "--porcelain") == "A  staged.md\n"
+    assert g(world.team, "show", ":staged.md") == "unrelated staged draft\n"
+    assert not (world.team / ".git" / "divan-pull-recovery.json").exists()
+
+
+def test_interrupted_pull_recovers_index_but_keeps_later_worktree_edit(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    rel = "notes/retry.md"
+    incoming = "teammate updated the existing note\n"
+    teammate(world, {rel: incoming, "notes/new.md": NOTE})
+    write(world.team / "staged.md", "unrelated staged draft\n")
+    g(world.team, "add", "staged.md")
+    gitdir = world.team / ".git"
+    before = (gitdir / "index").read_bytes()
+    _interrupt_after_ref(world)
+    assert g(world.team, "show", f"HEAD:{rel}") == incoming
+    assert (gitdir / "index").read_bytes() == before
+    assert (world.team / rel).read_text() == incoming
+
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    assert "index.lock" in pull.pull_corpus(c).message
+    assert (gitdir / "index.lock").exists()  # a live Git command could own it; never steal it
+    (gitdir / "index.lock").unlink()
+    write(world.team / rel, "my later unstaged draft\n")
+    r = pull.pull_corpus(c)
+    assert r.status == "current" and "repaired the index" in r.message, (r.status, r.message)
+    assert g(world.team, "show", f":{rel}") == incoming
+    assert (world.team / rel).read_text() == "my later unstaged draft\n"
+    assert g(world.team, "show", ":staged.md") == "unrelated staged draft\n"
+    assert g(world.team, "status", "--porcelain") == " M notes/retry.md\nA  staged.md\n"
+    assert not (gitdir / "divan-pull-recovery.json").exists()
+
+
+def test_interrupted_pull_does_not_guess_when_the_index_has_changed(world, monkeypatch):
+    setup_repo(world, world.tmp)
+    rel = "notes/retry.md"
+    incoming = "teammate updated the existing note\n"
+    teammate(world, {rel: incoming})
+    _interrupt_after_ref(world)
+    gitdir = world.team / ".git"
+    (gitdir / "index.lock").unlink()
+    write(world.team / rel, "my later staged draft\n")
+    g(world.team, "add", rel)
+    write(world.team / rel, incoming)
+    before = (gitdir / "index").read_bytes()
+
+    monkeypatch.setenv("DIVAN_CONFIG", str(world.cfg))
+    c = load_context("team", None).corpora["team"]
+    r = pull.pull_corpus(c)
+    assert r.status == "skipped" and rel in r.message and "git --literal-pathspecs reset" in r.message
+    assert (gitdir / "index").read_bytes() == before
+    assert g(world.team, "show", f":{rel}") == "my later staged draft\n"
+    assert (world.team / rel).read_text() == incoming
+    assert (gitdir / "divan-pull-recovery.json").exists()
+    # After saving the draft, the owner can recover just this path and leave the worktree alone.
+    g(world.team, "--literal-pathspecs", "reset", "-q", "HEAD", "--", rel)
+    assert pull.pull_corpus(c).status == "current"
+    assert (world.team / rel).read_text() == incoming
+    assert not (gitdir / "divan-pull-recovery.json").exists()
