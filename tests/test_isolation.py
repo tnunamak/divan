@@ -113,3 +113,22 @@ def test_profile_roots_relative_to_config_and_ties_refuse(world, tmp_path):
     world.cfg.write_text(base + '\n[profiles.work]\ncorpora = ["team"]\nroots = 5\n')
     r = world.run("corpora", "--profile", "work", cwd=repo)
     assert r.returncode != 0 and "roots must be a string or list of strings" in r.stderr
+
+
+def test_profile_roots_with_nul_do_not_match_or_crash(world, tmp_path):
+    from divan.config import _match_profile
+    here = tmp_path / "work" / "project"
+    here.mkdir(parents=True)
+    # A stray NUL in the literal prefix (before any glob) makes Path.resolve
+    # raise ValueError; that root simply cannot match.
+    for raw in (f"{tmp_path}/work\x00/project", f"{tmp_path}/work\x00/*", "work\x00/*"):
+        assert _match_profile({"work": {"roots": [raw]}}, here, tmp_path) is None
+    # A bad root does not hide a good one.
+    profiles = {"bad": {"roots": ["bad\x00/*"]}, "work": {"roots": ["work/*"]}}
+    assert _match_profile(profiles, here, tmp_path) == "work"
+    # End to end: the config-file spelling (TOML \u0000) falls back to default.
+    world.cfg.write_text(world.cfg.read_text()
+                         + '\n[profiles.work]\ncorpora = ["team"]\nroots = ["work\\u0000/*"]\n')
+    r = world.run("corpora", cwd=here)
+    assert r.returncode == 0, r.stderr
+    assert "profile: default" in r.stdout
