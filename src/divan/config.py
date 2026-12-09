@@ -222,6 +222,26 @@ def _check_cache(cache: Path, corpora: dict) -> None:
                               "set DIVAN_CACHE to a folder outside every corpus")
 
 
+def _matches_resolved_root(path: Path, folders: list[str]) -> bool:
+    # Resolve only the literal prefix; don't expand a glob or traverse its matches.
+    parts = path.parts
+    tail = next((i for i, part in enumerate(parts) if "*" in part or "?" in part), len(parts))
+    try:
+        prefix = Path(*parts[:tail]).resolve().as_posix()
+    except (OSError, RuntimeError):  # inaccessible path or symlink loop
+        return False
+    suffix = "/".join(parts[tail:])
+    if os.name == "nt":
+        prefix, suffix = prefix.lower(), suffix.lower()
+    if not suffix:
+        return prefix in folders
+    # The resolved prefix is a literal even if the symlink target includes a
+    # glob character. Interpret only the configured suffix as a pattern.
+    prefix = prefix.rstrip("/") + "/"
+    pattern = glob_re(suffix)
+    return any(d.startswith(prefix) and pattern.match(d[len(prefix):]) for d in folders)
+
+
 def _match_profile(profiles: dict, cwd: Path | None, base: Path) -> str | None:
     """The profile whose `roots` glob matches cwd or a folder above it; the longest pattern wins.
     Two profiles tied for the longest match is a config error, not a guess."""
@@ -234,9 +254,12 @@ def _match_profile(profiles: dict, cwd: Path | None, base: Path) -> str | None:
     hits: dict[str, int] = {}
     for name, prof in profiles.items():
         for raw in _list(prof.get("roots"), f"[profiles.{name}] roots"):
-            pat = fold(Path(os.path.abspath(_expand(raw, base))).as_posix())  # absolute, no `..`, root kept
-            if any(glob_re(pat).match(d) for d in folders):
-                hits[name] = max(hits.get(name, 0), len(pat))
+            path = Path(os.path.abspath(_expand(raw, base)))  # absolute, no `..`, root kept
+            pat = fold(path.as_posix())
+            if not any(glob_re(pat).match(d) for d in folders) and not _matches_resolved_root(path, folders):
+                continue
+            # Preserve specificity of the configured pattern, not the target's spelling.
+            hits[name] = max(hits.get(name, 0), len(pat))
     if not hits:
         return None
     best = max(hits.values())
