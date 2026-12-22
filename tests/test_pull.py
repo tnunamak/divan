@@ -144,14 +144,25 @@ def test_untracked_file_with_different_content_blocks(world):
 
 
 def test_diverged_branch_is_left_alone(world):
+    # Exercise quoting when the configured clone has spaces and an apostrophe.
+    moved = world.team.with_name("team notes's")
+    world.team.rename(moved)
+    world.cfg.write_text(world.cfg.read_text().replace(json.dumps(str(world.team)), json.dumps(str(moved))))
+    world.team = moved
     setup_repo(world, world.tmp)
     teammate(world, {"notes/new.md": NOTE})
     write(world.team / "local.md", "x\n")
     g(world.team, "add", "local.md")
     g(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "local")
+    write(world.team / "local-second.md", "y\n")
+    g(world.team, "add", "local-second.md")
+    g(world.team, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qm", "second local")
     head = g(world.team, "rev-parse", "HEAD")
     res = pull_team(world)[1]
     assert res[0]["status"] == "skipped" and "diverged" in res[0]["message"]
+    assert "2 local-only, 1 remote-only commits" in res[0]["message"]
+    path = str(world.team).replace("\\", "/") if os.name == "nt" else str(world.team)
+    assert f"git -C {shlex.quote(path)} pull --rebase" in res[0]["message"]
     assert g(world.team, "rev-parse", "HEAD") == head
 
 
