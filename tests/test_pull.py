@@ -162,7 +162,7 @@ def test_diverged_branch_is_left_alone(world):
     assert res[0]["status"] == "skipped" and "diverged" in res[0]["message"]
     assert "2 local-only, 1 remote-only commits" in res[0]["message"]
     path = str(world.team).replace("\\", "/") if os.name == "nt" else str(world.team)
-    assert f"git -C {shlex.quote(path)} pull --rebase" in res[0]["message"]
+    assert f"git -C {shlex.quote(path)} pull --rebase origin main" in res[0]["message"]
     assert g(world.team, "rev-parse", "HEAD") == head
 
 

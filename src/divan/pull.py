@@ -536,10 +536,11 @@ def _pull_locked(c: Corpus, top: Path, gitdir: Path, res) -> Result:
             return res("skipped", "the local branch has no commits")
         return res("current", "up to date (your branch has commits the remote lacks)")
     if git(top, "merge-base", "--is-ancestor", head, tip, check=False).returncode != 0:
-        local_only, remote_only = git(top, "rev-list", "--left-right", "--count", f"{head}...{tip}").stdout.split()
+        counts = git(top, "rev-list", "--left-right", "--count", f"{head}...{tip}", check=False)
+        ours, theirs = counts.stdout.split() if counts.returncode == 0 else ("?", "?")
+        command = " ".join(["git", "-C", *map(_git_shell_arg, (str(top), "pull", "--rebase", remote, dbranch))])
         return res("skipped", f"your branch and {remote}/{dbranch} have diverged "
-                              f"({local_only} local-only, {remote_only} remote-only commits); "
-                              f"run git -C {_git_shell_arg(str(top))} pull --rebase")
+                              f"({ours} local-only, {theirs} remote-only commits); run {command}")
     return _fast_forward(top, gitdir, branch, head, tip, res)
 
 
